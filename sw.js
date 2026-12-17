@@ -1,7 +1,7 @@
 // Offline support. Bump VERSION when you change app files so phones pick up the update.
 const VERSION = 'homebar-v1';
 const SHELL = ['./', './index.html', './app.js', './data.js', './config.js', './manifest.webmanifest',
-  './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png', './icons/icon.svg'];
+  './icon-192.png', './icon-512.png', './apple-touch-icon.png', './icon.svg'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
