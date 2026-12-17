@@ -1,0 +1,452 @@
+// Home Bar app. Recipes come from the Google Sheet (or the built-in data.js until the
+// Sheet has been reached once). Each person's ticked ingredients, tools and favourites
+// are kept on the phone and synced to their row on the People tab.
+(() => {
+const CFG = window.HOMEBAR_CONFIG || {};
+const SCRIPT_URL = String(CFG.scriptUrl || '').trim();
+const SYNC = !!SCRIPT_URL;
+
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
+  del(k) { try { localStorage.removeItem(k); } catch (e) {} }
+};
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const $ = s => document.querySelector(s);
+const slug = s => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-');
+
+/* ---------------- Recipe data ---------------- */
+const CAT_ORDER = ['Spirits', 'Liqueurs & wine', 'Bitters & syrups', 'Mixers', 'Dairy & coffee', 'Fresh & garnish'];
+const TYPE_ORDER = ['Classics', 'Cocktails', 'Mocktails', 'Margaritas', 'Spirit & mixer', 'Shots', 'Sours', 'Spritzes & bubbles', 'Creamy & coffee', 'Tropical', 'Frozen', 'Hot drinks', 'Party & pitchers'];
+const DC_ORDER = ['Vodka', 'Whiskey', 'Brandy & cognac', 'Rum', 'Gin & tequila', 'No spirit needed', 'Mocktails'];
+const REP = { All: 'Aperol Spritz', Cocktails: 'Cosmopolitan', Mocktails: 'Shirley Temple', Margaritas: 'Classic Margarita', 'Spirit & mixer': 'Bourbon & Coke', Shots: 'B-52', Sours: 'Whiskey Sour', 'Spritzes & bubbles': 'Mimosa', 'Creamy & coffee': 'Espresso Martini', Tropical: 'Blue Hawaii', Classics: 'Old Fashioned', Frozen: 'Strawberry Daiquiri', 'Hot drinks': 'Irish Coffee', 'Party & pitchers': 'Sangria' };
+const ordered = (pref, have) => [...pref.filter(x => have.includes(x)), ...have.filter(x => !pref.includes(x))];
+
+let I = [], D = [], ING = {}, CATS = [], TYPES = ['All'], DC = [];
+const st = { v: 'ingredients', q: '', ty: 'All', tl: 'any', f: { ingredients: 'all', drinks: 'all', recipes: 'all' }, open: null };
+
+function applyData(data) {
+  I = (data.ingredients || []).map(x => [String(x[0]), String(x[1]), String(x[2])]);
+  ING = {};
+  I.forEach(x => { ING[x[0]] = { id: x[0], n: x[1], cat: x[2] }; });
+  D = (data.drinks || []).map(d => ({
+    ...d,
+    y: d.y || [],
+    m: d.m || [],
+    i: (d.i || []).map(x => [String(x[0]).split('|').filter(a => ING[a]).join('|'), x[1], x[2]]).filter(x => x[0])
+  })).filter(d => d.i.length);
+  CATS = ordered(CAT_ORDER, [...new Set(I.map(x => x[2]))]);
+  TYPES = ['All', ...ordered(TYPE_ORDER, [...new Set(D.flatMap(d => d.y))])];
+  DC = ordered(DC_ORDER, [...new Set(D.map(d => d.c))]);
+  if (!TYPES.includes(st.ty)) st.ty = 'All';
+}
+
+let cachedData = LS.get('homebar.data', null);
+let dataStr = cachedData ? JSON.stringify(cachedData) : '';
+applyData(cachedData || window.DEFAULT_DATA || { ingredients: [], drinks: [] });
+
+/* ---------------- Person state ---------------- */
+let me = LS.get('homebar.me', null);
+let code = LS.get('homebar.code', '');
+const pkey = n => 'homebar.p.' + (n || '~this-phone').toLowerCase();
+let P, owned, tools, fav;
+function loadPersonLocal() {
+  P = LS.get(pkey(me), null) || { owned: [], tools: [], fav: [], updated: 0, dirty: false };
+  owned = new Set(P.owned); tools = new Set(P.tools); fav = new Set(P.fav);
+}
+function adopt(S) {
+  P = { owned: S.owned || [], tools: S.tools || [], fav: S.fav || [], updated: S.updated || 0, dirty: false };
+  LS.set(pkey(me), P);
+  owned = new Set(P.owned); tools = new Set(P.tools); fav = new Set(P.fav);
+}
+function changed() {
+  P.owned = [...owned]; P.tools = [...tools]; P.fav = [...fav];
+  P.updated = Date.now(); P.dirty = true;
+  LS.set(pkey(me), P);
+  schedulePush();
+}
+loadPersonLocal();
+
+/* ---------------- Sync with the Google Sheet ---------------- */
+const sync = { status: SYNC ? 'idle' : 'off', msg: '', last: LS.get('homebar.lastSync', 0), warnings: [], people: [], fromSheet: !!cachedData, pulledAt: 0 };
+const DOT = { ok: '#2e9e5b', pending: '#e0a100', error: '#d63a2a', offline: '#8f8c86', idle: 'transparent', off: 'transparent' };
+function setSync(s, msg) { sync.status = s; sync.msg = msg || ''; paintMe(); if ($('#settings').open) paintSettings(); }
+
+async function api(params, post) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 20000);
+  try {
+    const res = post
+      ? await fetch(SCRIPT_URL, { method: 'POST', body: JSON.stringify(params), signal: ctrl.signal })
+      : await fetch(SCRIPT_URL + (SCRIPT_URL.includes('?') ? '&' : '?') + new URLSearchParams(params), { signal: ctrl.signal });
+    const r = await res.json();
+    if (!r.ok) { const e = new Error(r.error || 'The Sheet returned an error'); e.server = true; throw e; }
+    return r;
+  } finally { clearTimeout(timer); }
+}
+
+function syncError(e) {
+  if (e.server && /access code/i.test(e.message)) {
+    setSync('error', 'Wrong access code');
+    openWelcome('The access code has changed. Please enter the new one.');
+  } else if (!navigator.onLine) setSync('offline', 'changes will sync when you reconnect');
+  else setSync('error', e.server ? e.message : 'Could not reach the Google Sheet');
+}
+
+function takeData(r) {
+  sync.people = r.people || [];
+  sync.warnings = r.warnings || [];
+  if (r.data && r.data.drinks && r.data.drinks.length) {
+    sync.fromSheet = true;
+    const s = JSON.stringify(r.data);
+    if (s !== dataStr) { dataStr = s; LS.set('homebar.data', r.data); applyData(r.data); return true; }
+  }
+  return false;
+}
+function synced() { sync.last = Date.now(); LS.set('homebar.lastSync', sync.last); setSync('ok'); }
+
+let pulling = null;
+function pull() {
+  if (!SYNC || !code || pulling) return pulling;
+  pulling = (async () => {
+    setSync('pending');
+    try {
+      const r = await api({ action: 'load', code, name: me || '' });
+      let redraw = takeData(r);
+      if (me) {
+        const S = r.person;
+        if (P.dirty && (!S || P.updated >= S.updated)) await push(true);
+        else if (S && S.updated > P.updated) { adopt(S); redraw = true; }
+        else if (!S) { P.dirty = true; await push(true); }
+      }
+      sync.pulledAt = Date.now();
+      if (sync.status === 'pending') synced();
+      if (redraw) keepScroll(render);
+    } catch (e) { syncError(e); }
+    finally { pulling = null; }
+  })();
+  return pulling;
+}
+
+let pushTimer = null, pushing = null;
+function schedulePush() {
+  if (!SYNC || !me || !code) return;
+  setSync('pending');
+  clearTimeout(pushTimer);
+  pushTimer = setTimeout(() => push(), 1200);
+}
+async function push(inner) {
+  if (!SYNC || !me || !code) return;
+  if (pushing) await pushing.catch(() => {});
+  if (!P.dirty) { if (!inner) synced(); return; }
+  const sent = P.updated, who = me;
+  pushing = (async () => {
+    try {
+      const r = await api({ action: 'save', code, name: who, owned: P.owned, tools: P.tools, fav: P.fav, updated: sent }, true);
+      if (who !== me) return;
+      if (r.person && r.person.updated > sent && r.person.updated > P.updated) { adopt(r.person); keepScroll(render); }
+      else if (P.updated === sent) { P.dirty = false; LS.set(pkey(me), P); }
+      if (!inner) synced();
+    } catch (e) { syncError(e); throw e; }
+    finally { pushing = null; }
+  })();
+  return pushing.catch(() => {});
+}
+
+window.addEventListener('online', () => pull());
+window.addEventListener('offline', () => SYNC && setSync('offline', 'changes will sync when you reconnect'));
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && Date.now() - sync.pulledAt > 30000) pull();
+  if (document.visibilityState === 'hidden' && P.dirty) { clearTimeout(pushTimer); push(); }
+});
+
+/* ---------------- Person button, welcome and settings ---------------- */
+function paintMe() {
+  $('#meName').textContent = me || (SYNC ? 'Sign in' : 'This phone');
+  $('#meInit').textContent = me ? me.trim()[0].toUpperCase() : '?';
+  $('#meBtn').style.setProperty('--dot', DOT[sync.status] || 'transparent');
+}
+
+function openWelcome(err) {
+  const d = $('#welcome');
+  $('#wName').value = me || '';
+  $('#wCode').value = code || '';
+  $('#wErr').textContent = err || '';
+  $('#wTitle').textContent = me ? 'Switch person' : 'Welcome to Home Bar';
+  $('#wCancel').textContent = me ? 'Cancel' : 'Not now';
+  $('#wPeople').innerHTML = sync.people.length
+    ? sync.people.map(n => `<button type="button" class="chip" data-person="${esc(n)}" aria-pressed="${n === me}">${esc(n)}</button>`).join('')
+    : '';
+  if ($('#settings').open) $('#settings').close();
+  if (!d.open) d.showModal();
+  setTimeout(() => (me ? $('#wName').select() : $('#wName').focus()), 50);
+}
+
+$('#wPeople').addEventListener('click', e => {
+  const b = e.target.closest('[data-person]');
+  if (b) { $('#wName').value = b.dataset.person; $('#wPeople').querySelectorAll('.chip').forEach(c => c.setAttribute('aria-pressed', c === b)); }
+});
+$('#wCancel').addEventListener('click', () => $('#welcome').close());
+$('#wForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const name = $('#wName').value.replace(/\s+/g, ' ').trim().slice(0, 40);
+  const c = $('#wCode').value.trim();
+  if (!name) { $('#wErr').textContent = 'Please enter your name.'; return; }
+  if (!c) { $('#wErr').textContent = 'Please enter the access code.'; return; }
+  const btn = $('#wGo');
+  btn.disabled = true; btn.textContent = 'Connecting…'; $('#wErr').textContent = '';
+  try {
+    if (me && P.dirty) { clearTimeout(pushTimer); await push(); }
+    const r = await api({ action: 'load', code: c, name });
+    const wasAnon = !me, prevP = P;
+    code = c; LS.set('homebar.code', code);
+    me = r.person ? r.person.name : name; LS.set('homebar.me', me);
+    loadPersonLocal();
+    // First sign-in as a new person: keep anything ticked before signing in.
+    if (wasAnon && !r.person && !P.updated && prevP.updated) {
+      P = { ...prevP, dirty: true }; LS.set(pkey(me), P);
+      owned = new Set(P.owned); tools = new Set(P.tools); fav = new Set(P.fav);
+    }
+    takeData(r);
+    if (r.person && !(P.dirty && P.updated >= r.person.updated)) adopt(r.person);
+    else { P.dirty = true; await push(true); }
+    if (!sync.people.some(n => n.toLowerCase() === me.toLowerCase())) sync.people.push(me);
+    sync.pulledAt = Date.now();
+    synced();
+    $('#welcome').close();
+    render();
+    toast(r.person ? `Welcome back, ${me}` : `Welcome, ${me}. Tick what's in your bar.`);
+  } catch (err) {
+    $('#wErr').textContent = err.server ? (/access code/i.test(err.message) ? 'That access code is not right.' : err.message)
+      : 'Could not reach the Google Sheet. Check your connection and try again.';
+  } finally { btn.disabled = false; btn.textContent = 'Start'; }
+});
+
+const STATUS = { ok: 'Up to date', pending: 'Syncing…', error: 'Problem', offline: 'Offline', idle: 'Not synced yet', off: 'Not set up' };
+function paintSettings() {
+  const when = sync.last ? new Date(sync.last).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'Never';
+  const rows = [
+    ['Person', me || (SYNC ? 'Not signed in' : 'This phone only')],
+    ['Sync', STATUS[sync.status] + (sync.msg ? `: ${sync.msg}` : '')],
+    ['Last synced', SYNC ? when : 'n/a'],
+    ['Recipes', `${D.length} drinks, ${sync.fromSheet ? 'from the Google Sheet' : 'built into the app'}`]
+  ];
+  $('#sInfo').innerHTML = rows.map(r => `<div><span>${esc(r[0])}</span><span>${esc(r[1])}</span></div>`).join('') +
+    (SYNC ? '' : '<p>Syncing is not set up. Add your Google Apps Script URL to config.js (see the README).</p>');
+  const w = $('#sWarn');
+  w.hidden = !sync.warnings.length;
+  w.innerHTML = sync.warnings.length ? `<li><b>${sync.warnings.length} problem(s) in the Sheet:</b></li>` + sync.warnings.slice(0, 20).map(x => `<li>${esc(x)}</li>`).join('') : '';
+  $('#sSync').hidden = !SYNC || !code;
+  $('#sSwitch').hidden = !SYNC;
+  $('#sSwitch').textContent = me ? 'Switch person' : 'Sign in';
+}
+$('#meBtn').addEventListener('click', () => {
+  if (SYNC && !me) { openWelcome(); return; }
+  paintSettings(); $('#settings').showModal();
+});
+$('#sClose').addEventListener('click', () => $('#settings').close());
+$('#sSwitch').addEventListener('click', () => openWelcome());
+$('#sSync').addEventListener('click', async () => { clearTimeout(pushTimer); await push(); await pull(); paintSettings(); });
+
+let toastTimer;
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
+}
+
+/* ---------------- Drink logic (from the original Home Bar) ---------------- */
+const TOOLS = [['jigger', 'Jigger (measure)'], ['shaker', 'Cocktail shaker'], ['strainer', 'Strainer'], ['spoon', 'Bar spoon'], ['muddler', 'Muddler'], ['squeezer', 'Citrus squeezer'], ['blender', 'Blender']];
+const TN = Object.fromEntries(TOOLS);
+const toolsOf = d => {
+  if (d._t) return d._t;
+  const t = d.m.join(' ').toLowerCase().replace(/\(don't shake\)|, or shake very hard|without ice first/g, ''), r = new Set();
+  if (d.i.some(x => !x[2] && /ml/.test(x[1]))) r.add('jigger');
+  if (/shake/.test(t)) { r.add('shaker'); r.add('strainer'); }
+  if (/strain/.test(t)) r.add('strainer');
+  if (/stir with ice|stir for|stir 30|stir until/.test(t)) r.add('spoon');
+  if (/layer|float|spoon/.test(t)) r.add('spoon');
+  if (/muddle|\bpress/.test(t)) r.add('muddler');
+  if (/blend/.test(t)) r.add('blender');
+  if (d.i.some(x => !x[2] && /juice/.test(x[1]))) r.add('squeezer');
+  return d._t = TOOLS.map(x => x[0]).filter(k => r.has(k));
+};
+const noTools = d => !toolsOf(d).some(k => k !== 'jigger');
+const alts = id => id.split('|'), has = id => alts(id).some(a => owned.has(a)), label = id => alts(id).map(a => ING[a] ? ING[a].n : a).join(' or ');
+const req = d => d.i.filter(x => !x[2]);
+const miss = d => req(d).filter(x => !has(x[0])).map(x => x[0]);
+const usedIn = k => D.filter(d => d.i.some(x => alts(x[0]).includes(k))).length;
+const unlocks = k => D.filter(d => { const m = miss(d); return m.length === 1 && alts(m[0]).includes(k); }).length;
+const ck = '<svg viewBox="0 0 16 16" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3 3 7-7"/></svg>';
+const SH = { coupe: '<path d="M5 9h30q-4 14-15 14T5 9z" fill="C"/><path d="M5 9h30q-4 14-15 14T5 9zM20 23v17M12 42h16"/>',
+  rocks: '<rect x="9" y="22" width="22" height="18" fill="C" stroke="none"/><path d="M8 12h24v29H8zM8 22h24" />',
+  highball: '<rect x="12" y="13" width="16" height="31" fill="C" stroke="none"/><path d="M11 4h18v41H11z"/>',
+  wine: '<path d="M9 14h22q0 14-11 14T9 14z" fill="C" stroke="none"/><path d="M10 5h20q3 23-10 23T10 5zM20 28v12M13 42h14"/>',
+  shot: '<path d="M13 24h14l-1.4 18H14.4z" fill="C" stroke="none"/><path d="M12 18h16l-2 24H14z"/>',
+  mug: '<rect x="9" y="16" width="18" height="25" fill="C" stroke="none"/><path d="M8 10h20v32H8zM28 17h4a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-4"/>',
+  flute: '<path d="M15.5 12h9l-1 16h-7z" fill="C" stroke="none"/><path d="M15 4h10l-1 24h-8zM20 28v12M14 42h12"/>' };
+const GR = { lime: '#9cc43a', lemon: '#f2d43a', orange: '#f39a2a' };
+const RIM = { coupe: [33, 9], rocks: [31, 12], highball: [28, 5], wine: [30, 7], mug: [27, 10], flute: [25, 5] };
+const ICE = { rocks: [[11, 25], [19, 28], [14, 32]], highball: [[13, 17], [19, 23], [13, 30], [19, 36]], mug: [[11, 20], [18, 25]] };
+const glass = d => {
+  const g = SH[d.g] ? d.g : 'highball', col = /^#[0-9a-f]{6}$/i.test(d.col) ? d.col : '#d9c2a0';
+  const id = 'g' + slug(d.n), ids = d.i.flatMap(x => alts(x[0]));
+  let gar = ''; const r = RIM[g], gk = ['lime', 'lemon', 'orange'].find(k => ids.includes(k));
+  if (r) {
+    if (ids.includes('cherry')) gar = `<path d="M${r[0]} ${r[1] - 1}q2-6 5-7" stroke="#4a7a2a" stroke-width="1.2"/><circle cx="${r[0]}" cy="${r[1]}" r="3.4" fill="#c4122f" stroke="none"/><circle cx="${r[0] - 1}" cy="${r[1] - 1.2}" r=".9" fill="#fff" opacity=".7" stroke="none"/>`;
+    else if (ids.includes('mint')) gar = `<path d="M${r[0]} ${r[1]}c-6-2-7-8-3-10 3 2 4 6 3 10zM${r[0]} ${r[1]}c5-3 9-1 9 3-4 1-7 0-9-3z" fill="#3f9a3a" stroke="#2c6e28" stroke-width=".6"/>`;
+    else if (gk) gar = `<circle cx="${r[0]}" cy="${r[1]}" r="5.5" fill="${GR[gk]}" stroke="#fff" stroke-width="1"/><circle cx="${r[0]}" cy="${r[1]}" r="3.8" fill="none" stroke="#fff" stroke-width=".5" opacity=".9"/><path d="M${r[0] - 3.8} ${r[1]}h7.6M${r[0]} ${r[1] - 3.8}v7.6M${r[0] - 2.7} ${r[1] - 2.7}l5.4 5.4M${r[0] + 2.7} ${r[1] - 2.7}l-5.4 5.4" stroke="#fff" stroke-width=".5" opacity=".8"/>`;
+  }
+  const ice = (ICE[g] || []).map(([x, y]) => `<rect x="${x}" y="${y}" width="8" height="7" rx="1.8" fill="#fff" opacity=".38" stroke="#fff" stroke-opacity=".7" stroke-width=".6" transform="rotate(${(x * 7) % 14 - 7} ${x + 4} ${y + 3.5})"/>`).join('');
+  return `<svg class="gl" viewBox="0 0 40 48" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".55"/><stop offset=".35" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".28"/></linearGradient></defs><g stroke-opacity=".45">${SH[g].replace(/<[^<]*fill="C"[^>]*>/, m => m.replace('fill="C"', `fill="${col}"`) + m.replace('fill="C"', `fill="url(#${id})"`))}</g>${ice}<path d="M${g === 'highball' ? 13 : g === 'rocks' ? 10 : g === 'mug' ? 10 : g === 'shot' ? 14 : g === 'flute' ? 16.5 : 12} ${g === 'coupe' || g === 'wine' ? 11 : g === 'flute' ? 7 : g === 'shot' ? 21 : g === 'highball' ? 7 : 14}v${g === 'highball' ? 30 : g === 'rocks' || g === 'mug' ? 20 : 8}" stroke="#fff" stroke-width="1.6" stroke-linecap="round" opacity=".6"/>${gar}</svg>`;
+};
+
+/* ---------------- Views ---------------- */
+const CH = { ingredients: [['all', 'All'], ['have', 'In my bar'], ['buy', 'To buy']], drinks: [['all', 'All'], ['can', 'Can make'], ['one', '1 away'], ['fav', '♥ Favourites']], recipes: [['all', 'All'], ['can', 'Can make']] };
+const TITLE = { ingredients: 'Ingredients', drinks: 'Drinks', recipes: 'How to make' };
+
+function stat() {
+  const can = D.filter(d => !miss(d).length).length, have = I.filter(x => owned.has(x[0])).length;
+  $('#stat').innerHTML = `You can make <b>${can}</b> of ${D.length} drinks · ${have} of ${I.length} ingredients in your bar`;
+  $('#meter').style.width = (D.length ? can / D.length * 100 : 0) + '%';
+}
+
+function chips() {
+  $('#chips').innerHTML = CH[st.v].map(([k, l]) => `<button class="chip" data-f="${k}" aria-pressed="${st.f[st.v] === k}">${l}</button>`).join('') +
+    (st.v !== 'ingredients' ? `<span class="brk"></span><span class="lbl">Tools</span>${[['any', 'Any'], ['none', 'None needed'], ['mine', 'My tools']].map(([k, l]) => `<button class="chip" data-tl="${k}" aria-pressed="${st.tl === k}">${l}</button>`).join('')}` : '') +
+    (st.v === 'ingredients' ? '<button class="chip ghost" id="cp">Copy shopping list</button><button class="chip ghost" id="rs">Clear all</button>' : '');
+}
+
+function vIng() {
+  const q = st.q, f = st.f.ingredients;
+  const best = I.filter(x => !owned.has(x[0])).map(x => [x, unlocks(x[0])]).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]).slice(0, 4);
+  let h = best.length && !q ? `<div class="next"><h3>Best next buys</h3><ol>${best.map(([x, u]) => `<li>${esc(x[1])} <span>unlocks ${u} drink${u > 1 ? 's' : ''}</span></li>`).join('')}</ol></div>` : '';
+  h += '<textarea class="copy" id="ta" readonly aria-label="Shopping list"></textarea>';
+  for (const c of CATS) {
+    const rows = I.filter(x => x[2] === c && x[1].toLowerCase().includes(q) && (f === 'all' || (f === 'have') === owned.has(x[0])));
+    if (!rows.length) continue;
+    const hv = I.filter(x => x[2] === c && owned.has(x[0])).length, tot = I.filter(x => x[2] === c).length;
+    h += `<h2 class="grp">${esc(c)}<small>${hv} of ${tot}</small></h2><div class="list">` + rows.map(x => {
+      const o = owned.has(x[0]), u = o ? 0 : unlocks(x[0]);
+      return `<div class="row"><button class="cb" role="checkbox" aria-checked="${o}" data-k="${esc(x[0])}" aria-label="${esc(x[1])}">${ck}</button><div class="rn" data-k="${esc(x[0])}"><b>${esc(x[1])}</b><span>Used in ${usedIn(x[0])} drinks</span></div>${u ? `<span class="tag">+${u} drink${u > 1 ? 's' : ''}</span>` : ''}</div>`;
+    }).join('') + '</div>';
+  }
+  if (!q || TOOLS.some(x => x[1].toLowerCase().includes(q))) {
+    const rows = TOOLS.filter(x => x[1].toLowerCase().includes(q) && (f === 'all' || (f === 'have') === tools.has(x[0])));
+    if (rows.length) {
+      h += `<h2 class="grp">Bar tools<small>${tools.size} of ${TOOLS.length}</small></h2><div class="list">` + rows.map(x => {
+        const o = tools.has(x[0]), n = D.filter(d => toolsOf(d).includes(x[0])).length;
+        return `<div class="row"><button class="cb" role="checkbox" aria-checked="${o}" data-tk="${x[0]}" aria-label="${x[1]}">${ck}</button><div class="rn" data-tk="${x[0]}"><b>${x[1]}</b><span>Needed for ${n} drinks</span></div></div>`;
+      }).join('') + '</div>';
+    }
+  }
+  return h;
+}
+
+function filt() {
+  const q = st.q, f = st.f[st.v];
+  return D.filter(d => {
+    const m = miss(d).length;
+    if (q && !(d.n.toLowerCase().includes(q) || d.i.some(x => label(x[0]).toLowerCase().includes(q)))) return false;
+    if (st.v === 'drinks' && st.ty !== 'All' && !d.y.includes(st.ty)) return false;
+    if (st.tl === 'none' && !noTools(d)) return false;
+    if (st.tl === 'mine' && !toolsOf(d).every(k => k === 'jigger' || tools.has(k))) return false;
+    return (f === 'fav' && fav.has(slug(d.n))) || f === 'all' || (f === 'can' && !m) || (f === 'one' && m === 1);
+  });
+}
+
+const heart = on => `<svg viewBox="0 0 24 24" width="22" height="22" fill="${on ? 'var(--acc)' : 'none'}" stroke="${on ? 'var(--acc)' : 'currentColor'}" stroke-width="1.8" stroke-linejoin="round"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg>`;
+function card(d) {
+  const m = miss(d), id = slug(d.n), on = fav.has(id);
+  return `<div class="card" role="button" tabindex="0" data-go="${id}">${glass(d)}<span class="cd"><b>${esc(d.n)}</b><span>${esc(req(d).map(x => label(x[0])).join(', '))}</span><span class="tline">${noTools(d) ? 'No tools needed' : 'Tools: ' + toolsOf(d).filter(k => k !== 'jigger').map(k => TN[k].replace('Cocktail ', '').replace(' (measure)', '').toLowerCase()).join(', ')}</span></span>${m.length ? `<span class="pill no">Need ${esc(m.map(label).join(', '))}</span>` : '<span class="pill ok">Ready</span>'}<button class="fav" data-fav="${id}" aria-pressed="${on}" aria-label="${on ? 'Remove from' : 'Add to'} favourites">${heart(on)}</button></div>`;
+}
+
+function vDrinks() {
+  const ds = filt();
+  let h = `<div class="types" role="list">${TYPES.map(t => {
+    const all = t === 'All' ? D : D.filter(d => d.y.includes(t)), r = D.find(d => d.n === REP[t]) || all[0] || D[0], can = all.filter(d => !miss(d).length).length;
+    return `<button class="ty" role="listitem" data-ty="${esc(t)}" aria-pressed="${st.ty === t}">${r ? glass(r) : ''}<b>${t === 'All' ? 'All drinks' : esc(t)}</b><span>${can} of ${all.length} ready</span></button>`;
+  }).join('')}</div>`;
+  if (!ds.length) return h + `<p class="empty">${st.f.drinks === 'fav' && !fav.size ? 'No favourites yet. Tap the heart on any drink to save it here.' : 'No drinks match.'}</p>`;
+  for (const c of DC) {
+    const g = ds.filter(d => d.c === c);
+    if (!g.length) continue;
+    h += `<h2 class="grp">${esc(c)}<small>${g.filter(d => !miss(d).length).length} ready</small></h2><div class="list">` + g.map(card).join('') + '</div>';
+  }
+  return h;
+}
+
+function vRec() {
+  const ds = filt();
+  if (!ds.length) return '<p class="empty">No recipes match.</p>';
+  let h = '';
+  for (const c of DC) {
+    const g = ds.filter(d => d.c === c);
+    if (!g.length) continue;
+    h += `<h2 class="grp">${esc(c)}<small>${g.length}</small></h2><div class="list">` + g.map(d => {
+      const m = miss(d), id = slug(d.n), gl = SH[d.g] ? d.g : 'highball';
+      return `<details class="rc" id="r-${id}"${st.open === id ? ' open' : ''}><summary>${glass(d)}<span class="cd"><b>${esc(d.n)}</b><span>${gl === 'highball' ? 'Tall glass' : gl[0].toUpperCase() + gl.slice(1) + ' glass'}</span></span>${m.length ? `<span class="pill no">Need ${m.length}</span>` : '<span class="pill ok">Ready</span>'}</summary><div class="body"><h4>Ingredients</h4><ul class="ing">${d.i.map(x => `<li class="${x[2] ? 'opt' : has(x[0]) ? '' : 'miss'}"><span class="amt">${esc(x[1])}</span><span>${esc(label(x[0]))}${x[2] ? ' (optional)' : has(x[0]) ? '' : ' · need'}</span></li>`).join('')}</ul><h4>Tools</h4><p class="tl">${toolsOf(d).length ? toolsOf(d).map(k => `<span class="${k === 'jigger' || tools.has(k) ? '' : 'miss'}">${TN[k]}</span>`).join('') : '<span>None, just the glass</span>'}</p><h4>Method</h4><ol class="steps">${d.m.map(s => `<li>${esc(s)}</li>`).join('')}</ol>${d.t ? `<p class="tip">${esc(d.t)}</p>` : ''}</div></details>`;
+    }).join('') + '</div>';
+  }
+  return h;
+}
+
+function render() {
+  $('#title').textContent = TITLE[st.v];
+  document.title = 'Home Bar · ' + TITLE[st.v];
+  document.querySelectorAll('nav a').forEach(a => a.setAttribute('aria-current', a.dataset.v === st.v ? 'page' : 'false'));
+  chips(); stat(); paintMe();
+  $('#view').innerHTML = st.v === 'ingredients' ? vIng() : st.v === 'drinks' ? vDrinks() : vRec();
+}
+function keepScroll(fn) {
+  const row = document.querySelector('.types'), sx = row ? row.scrollLeft : 0, sy = window.scrollY;
+  fn();
+  const nr = document.querySelector('.types'); if (nr) nr.scrollLeft = sx;
+  window.scrollTo(0, sy);
+}
+
+function route() { const h = location.hash.slice(1); st.v = TITLE[h] ? h : 'ingredients'; render(); }
+window.addEventListener('hashchange', () => {
+  st.q = ''; $('#q').value = ''; route();
+  const el = st.v === 'recipes' && st.open && document.getElementById('r-' + st.open);
+  if (el) el.scrollIntoView({ block: 'start' }); else window.scrollTo(0, 0);
+});
+
+$('#q').addEventListener('input', e => { st.q = e.target.value.trim().toLowerCase(); render(); });
+$('#chips').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.tl) { st.tl = b.dataset.tl; render(); return; }
+  if (b.id === 'rs') { if (owned.size && confirm('Untick every ingredient in your bar?')) { owned.clear(); changed(); render(); } return; }
+  if (b.id === 'cp') {
+    const list = I.filter(x => !owned.has(x[0])).map(x => '- ' + x[1]).join('\n'), txt = 'Shopping list\n' + list, ta = $('#ta');
+    ta.value = txt; ta.style.display = 'block';
+    try { navigator.clipboard.writeText(txt).then(() => { b.textContent = 'Copied'; }, () => ta.select()); } catch (err) { ta.select(); }
+    return;
+  }
+  st.f[st.v] = b.dataset.f; render();
+});
+$('#view').addEventListener('click', e => {
+  const tk = e.target.closest('[data-tk]');
+  if (tk) { const k = tk.dataset.tk; tools.has(k) ? tools.delete(k) : tools.add(k); changed(); keepScroll(render); return; }
+  const fb = e.target.closest('[data-fav]');
+  if (fb) { const k = fb.dataset.fav; fav.has(k) ? fav.delete(k) : fav.add(k); changed(); keepScroll(render); return; }
+  const ty = e.target.closest('[data-ty]');
+  if (ty) { st.ty = ty.dataset.ty; keepScroll(render); return; }
+  const t = e.target.closest('[data-k]');
+  if (t) { const k = t.dataset.k; owned.has(k) ? owned.delete(k) : owned.add(k); changed(); keepScroll(render); return; }
+  const g = e.target.closest('[data-go]');
+  if (g) { st.open = g.dataset.go; st.f.recipes = 'all'; location.hash = 'recipes'; }
+});
+$('#view').addEventListener('keydown', e => {
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.card[data-go]')) { e.preventDefault(); e.target.click(); }
+});
+
+/* ---------------- Start ---------------- */
+route();
+if (SYNC) {
+  if (!me || !code) openWelcome();
+  else pull();
+}
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+}
+})();
