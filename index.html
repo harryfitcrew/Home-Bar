@@ -158,6 +158,89 @@ dialog input{width:100%;height:46px;border:1px solid var(--line);background:var(
 .warn{margin-top:10px;font-size:13px;color:var(--mut);max-height:140px;overflow:auto;padding-left:18px}
 .toast{position:fixed;left:50%;bottom:calc(100px + env(safe-area-inset-bottom));transform:translate(-50%,20px);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:12px;font-size:14px;font-weight:500;opacity:0;pointer-events:none;transition:.25s;z-index:20;max-width:calc(100% - 32px)}
 .toast.show{opacity:1;transform:translate(-50%,0)}
+.toast.act{pointer-events:auto;display:flex;align-items:center;gap:14px;padding:6px 6px 6px 16px}
+.toast button{height:36px;padding:0 14px;border:0;border-radius:9px;background:var(--acc);color:#fff;font-weight:600;cursor:pointer}
+
+.had{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:16px}
+.had span{font-size:13px;color:var(--mut)}
+.sw{display:flex;gap:10px;align-items:center;margin-top:14px;font-size:14px;cursor:pointer}
+.sw input{flex:none;width:22px;height:22px;margin:0;accent-color:var(--acc)}
+.wr-ban{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;margin-top:14px;padding:14px 16px;border:0;border-radius:16px;background:linear-gradient(120deg,#f2551d,#c2185b 60%,#6b2fd6);color:#fff;text-align:left;cursor:pointer}
+.wr-ban b{display:block;font:600 15px Unbounded,Inter,sans-serif}
+.wr-ban small{display:block;font-size:13px;opacity:.9;margin-top:3px}
+.wr-ban.quiet{background:var(--card);color:var(--ink);border:1px dashed var(--line);cursor:default}
+.wr-ban.quiet small{color:var(--mut);opacity:1}
+
+.wr{position:fixed;inset:0;z-index:60;color:#fff;background:linear-gradient(160deg,var(--g1),var(--g2));transition:background .4s;display:flex;flex-direction:column;padding:calc(12px + env(safe-area-inset-top)) 20px calc(20px + env(safe-area-inset-bottom));overflow:hidden;-webkit-user-select:none;user-select:none;outline:none}
+.wr[hidden]{display:none}
+.wr::before,.wr::after{content:"";position:absolute;border-radius:50%;background:rgba(255,255,255,.08);pointer-events:none}
+.wr::before{width:340px;height:340px;right:-120px;top:-80px}.wr::after{width:420px;height:420px;left:-160px;bottom:-140px}
+#wrBars{display:flex;gap:4px;position:relative;z-index:1}
+#wrBars i{flex:1;height:4px;border-radius:4px;background:rgba(255,255,255,.3)}
+#wrBars i.done,#wrBars i.now{background:#fff}
+.wr-x{position:absolute;right:12px;top:calc(22px + env(safe-area-inset-top));z-index:2;width:44px;height:44px;border:0;border-radius:50%;background:rgba(0,0,0,.2);color:#fff;font-size:26px;line-height:1;cursor:pointer}
+#wrStage{flex:1;display:flex;align-items:center;justify-content:center;position:relative;z-index:1;min-height:0;overflow-y:auto}
+.wr-s{width:100%;max-width:460px;margin:auto;padding:20px 0;opacity:0;transform:translateY(16px);transition:opacity .4s,transform .4s}
+.wr-s.in{opacity:1;transform:none}
+.wr-s h1{font-size:clamp(34px,10vw,52px);margin:8px 0 14px}
+.wr-s h2{font-size:clamp(26px,7.5vw,38px);margin:6px 0 14px}
+.wr-s p{font-size:18px;margin:6px 0;line-height:1.4}
+.wr-k{text-transform:uppercase;letter-spacing:.08em;font-size:13px!important;font-weight:600;opacity:.85}
+.wr-l{font-size:20px!important;opacity:.9}
+.wr-tap{margin-top:28px!important;font-size:14px!important;opacity:.7}
+.wr-sub{font-size:15px!important;opacity:.8}
+.wr-big{font:600 clamp(96px,30vw,150px)/1 Unbounded,Inter,sans-serif;margin:6px 0 4px;letter-spacing:-.02em}
+.wr-gl .gl{width:120px;height:144px;margin-bottom:10px;color:#fff;filter:drop-shadow(0 10px 18px rgba(0,0,0,.3))}
+.wr-pick{display:flex;flex-wrap:wrap;gap:8px;margin-top:22px}
+.wr-pick button{height:40px;padding:0 14px;border-radius:99px;border:1px solid rgba(255,255,255,.55);background:none;color:#fff;font-weight:600;font-size:14px;cursor:pointer}
+.wr-pick button[aria-checked=true]{background:#fff;color:#1c1b19;border-color:#fff}
+.wr-bars{margin-top:14px;display:grid;gap:10px}
+.wr-bar{display:grid;grid-template-columns:minmax(0,9.5em) 1fr 2em;align-items:center;gap:10px;font-size:15px}
+.wr-bar i{height:14px;border-radius:7px;background:#fff;width:0;transition:width .8s .2s}
+.wr-s.in .wr-bar i{width:var(--w)}
+.wr-bar b{text-align:right}
+.wr-split{position:relative;height:56px;border-radius:14px;background:rgba(255,255,255,.25);overflow:hidden;margin-top:16px;display:flex;justify-content:space-between;align-items:center;padding:0 14px;font-weight:600;font-size:14px}
+.wr-split i{position:absolute;left:0;top:0;bottom:0;width:0;background:rgba(0,0,0,.28);transition:width .8s .2s}
+.wr-s.in .wr-split i{width:var(--w)}
+.wr-split span{position:relative}
+.wr-days{display:grid;grid-template-columns:repeat(7,1fr);gap:8px;height:170px;margin-top:18px;align-items:end}
+.wr-days div{height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:6px}
+.wr-days i{width:100%;height:0;border-radius:8px 8px 3px 3px;background:#fff;transition:height .8s .2s}
+.wr-s.in .wr-days i{height:var(--h)}
+.wr-days span{font-size:13px;font-weight:600;opacity:.85}
+.wr-list{list-style:none;padding:0;margin:14px 0 0}
+.wr-list li{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid rgba(255,255,255,.3);font-size:17px}
+.wr-list b{white-space:nowrap;font-weight:600}
+.wr-pair{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:22px}
+.wr-pair div{background:rgba(255,255,255,.18);border-radius:16px;padding:14px}
+.wr-pair b{display:block;font:600 34px Unbounded,Inter,sans-serif}
+.wr-pair span{font-size:14px;opacity:.9}
+.wr-ps{font-size:clamp(30px,9vw,46px)!important}
+.wr-aw{background:rgba(255,255,255,.18);border-radius:14px;padding:9px 14px;margin-top:8px}
+.wr-aw span{display:block;font-size:12px;text-transform:uppercase;letter-spacing:.06em;opacity:.85;font-weight:600}
+.wr-aw b{display:block;font-size:19px;margin:2px 0}
+.wr-aw small{font-size:13px;opacity:.85}
+.wr-sum{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:16px}
+.wr-sum div{background:rgba(255,255,255,.18);border-radius:14px;padding:12px 14px}
+.wr-sum .wide{grid-column:1/-1}
+.wr-sum span{display:block;font-size:12px;text-transform:uppercase;letter-spacing:.06em;opacity:.85;font-weight:600}
+.wr-sum b{display:block;font-size:19px;margin-top:2px;overflow-wrap:anywhere}
+.wr-acts{display:flex;gap:10px;margin-top:20px}
+.wr-btn{height:50px;padding:0 22px;border:0;border-radius:14px;background:#fff;color:#1c1b19;font-weight:700;font-size:16px;cursor:pointer;margin-top:14px}
+.wr-acts .wr-btn{flex:1;margin-top:0}
+.wr-btn.ghost{background:rgba(255,255,255,.2);color:#fff}
+.wr-btn[disabled]{opacity:.7}
+.wr-quip{font-size:17px!important;font-style:italic;opacity:.95;margin-top:10px!important}
+.wr-lb{list-style:none;padding:0;margin:12px 0 0;display:grid;gap:8px}
+.wr-lb li{display:grid;grid-template-columns:34px minmax(0,1fr) auto;align-items:center;gap:10px;background:rgba(255,255,255,.16);border-radius:14px;padding:9px 12px}
+.wr-lb li:first-child{background:rgba(255,255,255,.3)}
+.wr-lb li.wr-me{outline:2px solid #fff;outline-offset:-2px}
+.wr-lb .rk{font:600 22px Unbounded,Inter,sans-serif;text-align:center}
+.wr-lb .nm b{display:block;font-size:17px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wr-lb small{display:block;font-size:12px;opacity:.85;line-height:1.3}
+.wr-lb .ct{text-align:right}
+.wr-lb .ct b{display:block;font:600 22px Unbounded,Inter,sans-serif}
+@media (max-height:720px){.wr-s{padding:8px 0}.wr-s h2{font-size:24px;margin:4px 0 8px}.wr-s p{font-size:16px}.wr-aw{padding:7px 12px;margin-top:6px}.wr-aw b{font-size:16px}.wr-aw small{font-size:12px}.wr-sum{gap:7px;margin-top:10px}.wr-sum div{padding:7px 12px}.wr-sum b{font-size:16px}.wr-acts{margin-top:12px}.wr-btn{height:46px}.wr-days{height:130px}.wr-gl .gl{width:90px;height:108px}}
 </style>
 </head>
 <body>
@@ -208,9 +291,11 @@ dialog input{width:100%;height:46px;border:1px solid var(--line);background:var(
 <dialog id="settings" aria-labelledby="sTitle">
   <h2 id="sTitle">Settings</h2>
   <div class="info" id="sInfo"></div>
+  <label class="sw" id="sGroupWrap" hidden><input type="checkbox" id="sGroup"> Show me on the group leaderboard in Wrapped (everyone in the group can see your drink count)</label>
   <ul class="warn" id="sWarn" hidden></ul>
   <div class="btns">
-    <button class="btn pri" id="sSync">Sync now</button>
+    <button class="btn pri" id="sWrapped">Open Wrapped</button>
+    <button class="btn" id="sSync">Sync now</button>
     <button class="btn" id="sSwitch">Switch person</button>
     <button class="btn" id="sClose">Close</button>
   </div>
@@ -222,6 +307,12 @@ dialog input{width:100%;height:46px;border:1px solid var(--line);background:var(
   <div id="rStars"></div>
   <div class="btns"><button class="btn" id="rClose">Close</button></div>
 </dialog>
+
+<div class="wr" id="wrapped" hidden role="dialog" aria-modal="true" aria-label="Home Bar Wrapped" tabindex="-1">
+  <div id="wrBars"></div>
+  <button class="wr-x" id="wrX" aria-label="Close Wrapped">×</button>
+  <div id="wrStage"></div>
+</div>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 

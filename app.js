@@ -54,16 +54,66 @@ let P, owned, tools, rate;
 // Older versions saved favourites; each one becomes a 5 star rating.
 const ratingsOf = o => { const r = { ...(o.rate || {}) }; (o.fav || []).forEach(k => { if (!r[k]) r[k] = 5; }); return r; };
 function usePerson(o) {
-  P = { owned: o.owned || [], tools: o.tools || [], rate: ratingsOf(o), updated: o.updated || 0, dirty: !!o.dirty };
+  P = { owned: o.owned || [], tools: o.tools || [], rate: ratingsOf(o), hide: !!o.hide, updated: o.updated || 0, dirty: !!o.dirty };
   owned = new Set(P.owned); tools = new Set(P.tools); rate = { ...P.rate };
 }
-function loadPersonLocal() { usePerson(LS.get(pkey(me), null) || {}); }
+function loadPersonLocal() { usePerson(LS.get(pkey(me), null) || {}); loadLogLocal(); }
 function adopt(S) { usePerson({ ...S, dirty: false }); LS.set(pkey(me), P); }
 function changed() {
   P.owned = [...owned]; P.tools = [...tools]; P.rate = { ...rate };
   P.updated = Date.now(); P.dirty = true;
   LS.set(pkey(me), P);
   schedulePush();
+}
+
+/* ---------------- Drinks log ("I had one"), used by Wrapped ----------------
+   Each entry is [entry ID, drink ID, time, standard drinks]. Changes are queued on the
+   phone and sent to the Log tab of the Sheet, so logging works offline too. */
+let LOG = [], QUEUE = [];
+const lkey = n => 'homebar.log.' + (n || '~this-phone').toLowerCase();
+const qkey = n => 'homebar.q.' + (n || '~this-phone').toLowerCase();
+function loadLogLocal() { LOG = LS.get(lkey(me), []); QUEUE = LS.get(qkey(me), []); }
+function saveLog() { LS.set(lkey(me), LOG); LS.set(qkey(me), QUEUE); }
+function takeLog(server) {
+  const dels = new Set(QUEUE.filter(o => o.op === 'del').map(o => o.e));
+  const seen = new Set(), next = [];
+  for (const x of [...(server || []), ...QUEUE.filter(o => o.op === 'add').map(o => o.x)]) {
+    if (dels.has(x[0]) || seen.has(x[0])) continue;
+    seen.add(x[0]); next.push(x);
+  }
+  next.sort((a, b) => a[2] - b[2]);
+  const changedLog = JSON.stringify(next) !== JSON.stringify(LOG);
+  LOG = next; saveLog();
+  return changedLog;
+}
+function logDrink(d) {
+  const t = Date.now(), x = [t.toString(36) + Math.random().toString(36).slice(2, 8), slug(d.n), t, kind(d).std];
+  LOG.push(x); QUEUE.push({ op: 'add', x, n: d.n }); saveLog(); flushQueue();
+  return x;
+}
+function unlog(e) {
+  LOG = LOG.filter(x => x[0] !== e);
+  const i = QUEUE.findIndex(o => o.op === 'add' && o.x[0] === e);
+  if (i >= 0) QUEUE.splice(i, 1); else QUEUE.push({ op: 'del', e });
+  saveLog(); flushQueue();
+}
+let flushing = null;
+function flushQueue() {
+  if (!SYNC || !me || !code || flushing || !QUEUE.length) return flushing;
+  const who = me;
+  flushing = (async () => {
+    try {
+      while (QUEUE.length && who === me) {
+        const o = QUEUE[0];
+        if (o.op === 'add') await api({ action: 'log', code, name: who, e: o.x[0], id: o.x[1], t: o.x[2], s: o.x[3], n: o.n }, true);
+        else await api({ action: 'unlog', code, name: who, e: o.e }, true);
+        if (who !== me) break;
+        QUEUE.shift(); saveLog();
+      }
+    } catch (e) { syncError(e); }
+    finally { flushing = null; }
+  })();
+  return flushing;
 }
 loadPersonLocal();
 
@@ -118,6 +168,8 @@ function pull() {
         if (P.dirty && (!S || P.updated >= S.updated)) await push(true);
         else if (S && S.updated > P.updated) { adopt(S); redraw = true; }
         else if (!S) { P.dirty = true; await push(true); }
+        if (takeLog(r.log)) redraw = true;
+        await flushQueue();
       }
       sync.pulledAt = Date.now();
       if (sync.status === 'pending') synced();
@@ -142,7 +194,7 @@ async function push(inner) {
   const sent = P.updated, who = me;
   pushing = (async () => {
     try {
-      const r = await api({ action: 'save', code, name: who, owned: P.owned, tools: P.tools, rate: P.rate, updated: sent }, true);
+      const r = await api({ action: 'save', code, name: who, owned: P.owned, tools: P.tools, rate: P.rate, hide: !!P.hide, updated: sent }, true);
       if (who !== me) return;
       if (r.person && r.person.updated > sent && r.person.updated > P.updated) { adopt(r.person); keepScroll(render); }
       else if (P.updated === sent) { P.dirty = false; LS.set(pkey(me), P); }
@@ -198,7 +250,7 @@ $('#wForm').addEventListener('submit', async e => {
   try {
     if (me && P.dirty) { clearTimeout(pushTimer); await push(); }
     const r = await api({ action: 'load', code: c, name });
-    const wasAnon = !me, prevP = P;
+    const wasAnon = !me, prevP = P, prevLog = LOG;
     code = c; LS.set('homebar.code', code);
     me = r.person ? r.person.name : name; LS.set('homebar.me', me);
     loadPersonLocal();
@@ -206,12 +258,18 @@ $('#wForm').addEventListener('submit', async e => {
     if (wasAnon && !r.person && !P.updated && prevP.updated) {
       usePerson({ ...prevP, dirty: true }); LS.set(pkey(me), P);
     }
+    if (wasAnon && !r.person && prevLog.length && !LOG.length) {
+      QUEUE = prevLog.map(x => ({ op: 'add', x, n: (D.find(d => slug(d.n) === x[1]) || { n: x[1] }).n }));
+      LOG = prevLog.slice(); saveLog();
+    }
+    takeLog(r.log);
     takeData(r);
     if (r.person && !(P.dirty && P.updated >= r.person.updated)) adopt(r.person);
     else { P.dirty = true; await push(true); }
     if (!sync.people.some(n => n.toLowerCase() === me.toLowerCase())) sync.people.push(me);
     sync.pulledAt = Date.now();
     synced();
+    flushQueue();
     $('#welcome').close();
     render();
     toast(r.person ? `Welcome back, ${me}` : `Welcome, ${me}. Tick what's in your bar.`);
@@ -238,7 +296,11 @@ function paintSettings() {
   $('#sSync').hidden = !SYNC || !code;
   $('#sSwitch').hidden = !SYNC;
   $('#sSwitch').textContent = me ? 'Switch person' : 'Sign in';
+  $('#sGroupWrap').hidden = !SYNC || !me;
+  $('#sGroup').checked = !P.hide;
 }
+$('#sGroup').addEventListener('change', e => { P.hide = !e.target.checked; changed(); });
+$('#sWrapped').addEventListener('click', () => { $('#settings').close(); openWrapped(defaultPeriod()); });
 $('#meBtn').addEventListener('click', () => {
   if (SYNC && !me) { openWelcome(); return; }
   paintSettings(); $('#settings').showModal();
@@ -248,9 +310,18 @@ $('#sSwitch').addEventListener('click', () => openWelcome());
 $('#sSync').addEventListener('click', async () => { clearTimeout(pushTimer); await push(); await pull(); paintSettings(); });
 
 let toastTimer;
-function toast(msg) {
-  const t = $('#toast'); t.textContent = msg; t.classList.add('show');
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
+function toast(msg, undo) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.toggle('act', !!undo);
+  if (undo) {
+    const b = document.createElement('button');
+    b.textContent = 'Undo';
+    b.onclick = () => { undo(); t.classList.remove('show'); };
+    t.appendChild(b);
+  }
+  t.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), undo ? 5000 : 2600);
 }
 
 /* ---------------- Drink logic (from the original Home Bar) ---------------- */
@@ -431,7 +502,7 @@ function card(d) {
 
 function vDrinks() {
   const ds = filt();
-  let h = `<div class="types" role="list">${TYPES.map(t => {
+  let h = wrBanner() + `<div class="types" role="list">${TYPES.map(t => {
     const all = t === 'All' ? D : D.filter(d => d.y.includes(t)), r = D.find(d => d.n === REP[t]) || all[0] || D[0], can = all.filter(d => !miss(d).length).length;
     return `<button class="ty" role="listitem" data-ty="${esc(t)}" aria-pressed="${st.ty === t}">${r ? glass(r) : ''}<b>${t === 'All' ? 'All drinks' : esc(t)}</b><span>${can} of ${all.length} ready</span></button>`;
   }).join('')}</div>`;
@@ -464,7 +535,7 @@ function vRec() {
 
 function recipeBody(d) {
   const id = slug(d.n);
-  return `<p class="prof">${esc(profile(d))}</p><h4>Ingredients</h4><ul class="ing">${d.i.map(x => `<li class="${x[2] ? 'opt' : has(x[0]) ? '' : 'miss'}"><span class="amt">${esc(x[1])}</span><span>${esc(label(x[0]))}${x[2] ? ' (optional)' : has(x[0]) ? '' : ' · need'}</span></li>`).join('')}</ul><h4>Tools</h4><p class="tl">${toolsOf(d).length ? toolsOf(d).map(k => `<span class="${k === 'jigger' || tools.has(k) ? '' : 'miss'}">${TN[k]}</span>`).join('') : '<span>None, just the glass</span>'}</p><h4>Method</h4><ol class="steps">${d.m.map(s => `<li>${esc(s)}</li>`).join('')}</ol>${d.t ? `<p class="tip">${esc(d.t)}</p>` : ''}<h4>Your rating</h4>${stars(id, rate[id] || 0)}`;
+  return `<p class="prof">${esc(profile(d))}</p><h4>Ingredients</h4><ul class="ing">${d.i.map(x => `<li class="${x[2] ? 'opt' : has(x[0]) ? '' : 'miss'}"><span class="amt">${esc(x[1])}</span><span>${esc(label(x[0]))}${x[2] ? ' (optional)' : has(x[0]) ? '' : ' · need'}</span></li>`).join('')}</ul><h4>Tools</h4><p class="tl">${toolsOf(d).length ? toolsOf(d).map(k => `<span class="${k === 'jigger' || tools.has(k) ? '' : 'miss'}">${TN[k]}</span>`).join('') : '<span>None, just the glass</span>'}</p><h4>Method</h4><ol class="steps">${d.m.map(s => `<li>${esc(s)}</li>`).join('')}</ol>${d.t ? `<p class="tip">${esc(d.t)}</p>` : ''}<div class="had"><button class="btn pri" data-had="${id}">I had one</button><span>${esc(hadText(id))}</span></div><h4>Your rating</h4>${stars(id, rate[id] || 0)}`;
 }
 
 /* Cocktail maker */
@@ -521,7 +592,9 @@ function render() {
   document.querySelectorAll('nav a').forEach(a => a.setAttribute('aria-current', a.dataset.v === st.v ? 'page' : 'false'));
   chips(); stat(); paintMe();
   document.querySelector('.tools').hidden = st.v === 'maker';
+  const keepOpen = [...document.querySelectorAll('details.rc[open]')].map(d => d.id); // recipes stay open when the page redraws
   $('#view').innerHTML = st.v === 'ingredients' ? vIng() : st.v === 'drinks' ? vDrinks() : st.v === 'maker' ? vMaker() : vRec();
+  keepOpen.forEach(id => { const d = document.getElementById(id); if (d) d.open = true; });
 }
 function keepScroll(fn) {
   const row = document.querySelector('.types'), sx = row ? row.scrollLeft : 0, sy = window.scrollY;
@@ -553,6 +626,16 @@ $('#chips').addEventListener('click', e => {
 $('#view').addEventListener('click', e => {
   const tk = e.target.closest('[data-tk]');
   if (tk) { const k = tk.dataset.tk; tools.has(k) ? tools.delete(k) : tools.add(k); changed(); keepScroll(render); return; }
+  const hb = e.target.closest('[data-had]');
+  if (hb) {
+    const d = D.find(x => slug(x.n) === hb.dataset.had); if (!d) return;
+    const x = logDrink(d);
+    keepScroll(render);
+    toast(`Logged ${d.n}`, () => { unlog(x[0]); keepScroll(render); });
+    return;
+  }
+  const wb = e.target.closest('[data-wrapped]');
+  if (wb) { openWrapped(wb.dataset.wrapped); return; }
   const sb = e.target.closest('[data-star]');
   if (sb) { setRating(sb.dataset.star, +sb.dataset.n); keepScroll(render); return; }
   const rb = e.target.closest('[data-rate]');
@@ -595,6 +678,333 @@ $('#rClose').addEventListener('click', () => $('#rateDlg').close());
 $('#view').addEventListener('keydown', e => {
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.card[data-go]')) { e.preventDefault(); e.target.click(); }
 });
+
+/* ---------------- Wrapped: your week or month in drinks ---------------- */
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const drinkById = id => D.find(d => slug(d.n) === id);
+const nameOf = id => { const d = drinkById(id); return d ? d.n : id.replace(/-/g, ' '); };
+const plural = (n, one, many) => `${n} ${n === 1 ? one : (many || one + 's')}`;
+const startOfDay = t => { const d = new Date(t); return +new Date(d.getFullYear(), d.getMonth(), d.getDate()); };
+
+function period(k) {
+  const now = new Date(), today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const week = k === 'week' || k === 'lastweek';
+  let s, e, ps;
+  if (week) {
+    s = new Date(today); s.setDate(today.getDate() - (today.getDay() + 6) % 7 - (k === 'lastweek' ? 7 : 0));
+    e = new Date(s); e.setDate(s.getDate() + 7);
+    ps = new Date(s); ps.setDate(s.getDate() - 7);
+  } else {
+    s = new Date(today.getFullYear(), today.getMonth() - (k === 'lastmonth' ? 1 : 0), 1);
+    e = new Date(s.getFullYear(), s.getMonth() + 1, 1);
+    ps = new Date(s.getFullYear(), s.getMonth() - 1, 1);
+  }
+  const last = new Date(e); last.setDate(e.getDate() - 1);
+  const label = week
+    ? (s.getMonth() === last.getMonth() ? `${s.getDate()} to ${last.getDate()} ${MON[s.getMonth()]}` : `${s.getDate()} ${MON[s.getMonth()]} to ${last.getDate()} ${MON[last.getMonth()]}`)
+    : `${MONTHS[s.getMonth()]} ${s.getFullYear()}`;
+  return { k, s: +s, e: +e, label, unit: week ? 'week' : 'month', prev: { s: +ps, e: +s }, current: k === 'week' || k === 'month' };
+}
+function defaultPeriod() {
+  const dow = (new Date().getDay() + 6) % 7, lw = period('lastweek');
+  return dow <= 1 && LOG.some(x => x[2] >= lw.s && x[2] < lw.e) && !LOG.some(x => x[2] >= period('week').s) ? 'lastweek' : 'week';
+}
+function hadText(id) {
+  const all = LOG.filter(x => x[1] === id);
+  if (!all.length) return "Tap when you've had one, for your Wrapped";
+  const wk = all.filter(x => x[2] >= period('week').s).length;
+  return wk ? `Had ${wk === 1 ? 'once' : wk === 2 ? 'twice' : wk + ' times'} this week` : `Last had ${new Date(all[all.length - 1][2]).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}`;
+}
+function wrBanner() {
+  if (!LOG.length) return '<div class="wr-ban quiet"><span><b>Home Bar Wrapped</b><small>Tap "I had one" on a recipe to get a weekly and monthly round-up.</small></span></div>';
+  const k = defaultPeriod(), p = period(k), n = LOG.filter(x => x[2] >= p.s && x[2] < p.e).length;
+  return `<button class="wr-ban" data-wrapped="${k}"><span><b>${k === 'lastweek' ? 'Last week, wrapped' : 'Your week so far, wrapped'}</b><small>${plural(n, 'drink')} logged · tap to see your Wrapped</small></span><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>`;
+}
+
+function wstats(p) {
+  const ent = LOG.filter(x => x[2] >= p.s && x[2] < p.e);
+  const prevN = LOG.filter(x => x[2] >= p.prev.s && x[2] < p.prev.e).length;
+  const count = {}, lastAt = {};
+  ent.forEach(x => { count[x[1]] = (count[x[1]] || 0) + 1; lastAt[x[1]] = x[2]; });
+  const ids = Object.keys(count).sort((a, b) => count[b] - count[a] || lastAt[b] - lastAt[a]);
+  const firstEver = {};
+  LOG.forEach(x => { if (firstEver[x[1]] === undefined || x[2] < firstEver[x[1]]) firstEver[x[1]] = x[2]; });
+  const fresh = ids.filter(id => firstEver[id] >= p.s);
+  const ds = ent.map(x => drinkById(x[1])).filter(Boolean);
+  const tally = f => { const o = {}; ds.forEach(d => { const k = f(d); if (k) o[k] = (o[k] || 0) + 1; }); return o; };
+  const types = {}; ds.forEach(d => d.y.forEach(t => { types[t] = (types[t] || 0) + 1; }));
+  const days = [0, 0, 0, 0, 0, 0, 0]; ent.forEach(x => { days[(new Date(x[2]).getDay() + 6) % 7]++; });
+  const end = Math.min(p.e, startOfDay(Date.now()) + 86400000 * 1.5);
+  let elapsed = 0; for (let t = new Date(p.s); +t < end && +t < p.e; t.setDate(t.getDate() + 1)) elapsed++;
+  const boozeDays = new Set(ent.filter(x => x[3] > 0).map(x => startOfDay(x[2])));
+  return {
+    ent, n: ent.length, prevN, count, ids, top: ids[0], fresh, types, days, elapsed,
+    sections: tally(d => d.c), style: tally(d => kind(d).style), spirit: tally(d => kind(d).spirit),
+    std: Math.round(ent.reduce((t, x) => t + (x[3] || 0), 0) * 10) / 10,
+    freeDrinks: ent.filter(x => !(x[3] > 0)).length,
+    freeDays: Math.max(0, elapsed - boozeDays.size)
+  };
+}
+
+// Picks a line that stays the same each time you open the same Wrapped, but differs between weeks.
+const pickLine = (arr, salt) => { let h = 0; const k = String(wr.p ? wr.p.s : 0) + (me || '') + salt; for (let i = 0; i < k.length; i++) h = (h * 31 + k.charCodeAt(i)) >>> 0; return arr[h % arr.length]; };
+const times = n => n === 1 ? 'once' : n === 2 ? 'twice' : `${n} times`;
+
+function persona(w) {
+  const n = w.n, share = k => (w.types[k] || 0) / n;
+  const list = [
+    [w.freeDrinks / n >= 0.5, 'The Mocktail Maestro', 'All the flavour, none of the regret. Annoyingly well adjusted.'],
+    [n >= 3 && w.count[w.top] / n >= 0.6, 'The Creature of Habit', `Same drink, every time. The ${nameOf(w.top)} should be paying you rent.`],
+    [share('Spritzes & bubbles') >= 0.4, 'The Spritz Society', 'You think "aperitivo" is a personality. Congratulations, it now is.'],
+    [share('Tropical') >= 0.4, 'The Tropical Explorer', "You've never been to the Caribbean, but your bar has. Twice."],
+    [share('Creamy & coffee') >= 0.4, 'The Creamy Dreamer', "Dessert, but make it boozy. Your dentist and your liver aren't speaking to you."],
+    [share('Sours') >= 0.4, 'The Sour Puss', 'Sharp, zesty and slightly bitter. Much like your group chat.'],
+    [share('Classics') >= 0.5, 'The Classicist', 'Old school. You definitely say "a proper drink" without irony.'],
+    [(w.spirit.dark || 0) / n >= 0.6, 'The Dark Horse', 'Brown spirits and brooding. Very main character, very leather armchair.'],
+    [n >= 4 && w.ids.length / n >= 0.8, 'The Adventurer', 'Never the same drink twice. Commitment issues, but make it fun.'],
+    [(w.style.refreshing || 0) / n >= 0.7, 'The Long Drink', 'Tall, cold and mostly mixer. Basically hydrating, if you squint.'],
+    [true, 'The All-Rounder', "A bit of everything. Connoisseur or just indecisive? We'll never know."]
+  ];
+  const hit = list.find(x => x[0]);
+  return { title: hit[1], line: hit[2] };
+}
+
+const SECTION_PERSON = { Vodka: 'a vodka person', Whiskey: 'a whiskey person', 'Brandy & cognac': 'a brandy person', Rum: 'a rum person', 'Gin & tequila': 'a gin and tequila person', 'No spirit needed': 'a liqueur and wine person', Mocktails: 'a mocktail person' };
+const SECTION_ROAST = {
+  Vodka: "The spirit of choice for people who'd rather not taste their spirit.",
+  Whiskey: 'You either own a leather armchair or talk about wanting one.',
+  'Brandy & cognac': 'Brandy. Are you, by any chance, 74 years old?',
+  Rum: 'All the pirate energy, none of the boat.',
+  'Gin & tequila': 'Elegant or chaotic, never anything in between.',
+  'No spirit needed': 'Technically drinking. Spiritually, brunch.',
+  Mocktails: 'The designated driver we all secretly respect.'
+};
+const DAY_ROAST = [
+  'Monday. Starting the week strong, in the wrong direction.',
+  'Tuesday. Nobody drinks on a Tuesday. Except you, apparently.',
+  'Wednesday. Hump day, in more ways than one.',
+  'Thursday, also known as "basically Friday".',
+  'Friday. Groundbreaking. Truly nobody saw that coming.',
+  'Saturday. Textbook. Not a single original thought.',
+  'Sunday. The Sunday scaries, liquid edition.'
+];
+const GRADS = [['#f2551d', '#ff9a3c'], ['#1f63d6', '#5fb0ff'], ['#6b2fd6', '#d65fd0'], ['#0f8a5f', '#6fcf8f'], ['#c2185b', '#ff6f91'], ['#b7740c', '#f5c24a'], ['#23395d', '#4f7cac'], ['#1e1e1c', '#4a4740']];
+const SEC_LABEL = { 'No spirit needed': 'Liqueurs & wine' };
+const bars = (o, total) => Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, v]) =>
+  `<div class="wr-bar"><span>${esc(SEC_LABEL[k] || k)}</span><i style="--w:${Math.max(6, Math.round(v / total * 100))}%"></i><b>${v}</b></div>`).join('');
+
+function wrSlides(p) {
+  const w = wstats(p), who = me ? `${esc(me)}'s` : 'Your', unit = p.unit, scale = unit === 'week' ? 1 : 4;
+  wr.stats = w;
+  const S = [];
+  const picker = `<div class="wr-pick" role="radiogroup" aria-label="Period">${[['week', 'This week'], ['lastweek', 'Last week'], ['month', 'This month'], ['lastmonth', 'Last month']].map(([k, l]) => `<button role="radio" aria-checked="${p.k === k}" data-wp="${k}">${l}</button>`).join('')}</div>`;
+  S.push(`<p class="wr-k">Home Bar Wrapped</p><h1>${who} ${unit}<br>in drinks</h1><p class="wr-l">${p.label}</p><p class="wr-quip">${pickLine(["We've seen your log. We need to talk.", 'Your liver asked us to put this together.', "Sit down. This won't take long. Or will it?", 'Brace yourself. The data does not lie.'], 'cover')}</p>${picker}<p class="wr-tap">Tap to start</p>`);
+  if (!w.n) {
+    S.push(`<p class="wr-k">${p.label}</p><h2>Nothing logged${p.current ? ' yet' : ''} this ${unit}</h2><p>${pickLine(['Either you had a very quiet ' + unit + ', or you forgot to tap "I had one". We know which one we believe.', "A clean slate. Suspiciously clean."], 'empty')}</p><p class="wr-sub">Open any recipe and tap <b>I had one</b> after a drink. Wrapped does the rest.</p>`);
+    return S;
+  }
+  // How many
+  const n = w.n, d = n - w.prevN;
+  const countLine = n === 1 ? 'One drink. Living on the edge, are we?'
+    : n <= 3 * scale ? 'Restrained. Suspiciously restrained.'
+    : n <= 9 * scale ? `A very respectable amount of "just the one".`
+    : `That's not a ${unit}, that's a residency.`;
+  const vsLine = !w.prevN ? `Nothing logged last ${unit}, so we'll call this a debut.`
+    : d > 0 ? `Up ${d} on last ${unit}. Trending, just not in a good way.`
+    : d < 0 ? `Down ${-d} on last ${unit}. Your liver sends its regards.`
+    : `Exactly the same as last ${unit}. A creature of routine.`;
+  S.push(`<p>${p.current ? "So far you've had" : 'You had'}</p><div class="wr-big" data-count="${n}">${n}</div><p>${n === 1 ? 'drink' : 'drinks'}${w.ids.length > 1 ? `, ${w.ids.length} different ones` : w.n > 1 ? ', all the same one. Bold.' : ''}</p><p class="wr-quip">${countLine}</p><p class="wr-sub">${vsLine}</p>`);
+  // Top drink
+  const td = drinkById(w.top), tc = w.count[w.top], tr = rate[w.top];
+  const topLine = tr && tr <= 2 && tc > 1 ? `You rated it ${tr} star${tr > 1 ? 's' : ''} and still had it ${times(tc)}. Make it make sense.`
+    : tr === 5 ? 'Five stars from you, which explains a lot.'
+    : !tr ? "You haven't even rated it. Commitment issues?"
+    : tc >= 3 ? 'At this point it should be paying rent.'
+    : 'Solid choice. Not exciting, but solid.';
+  S.push(`${td ? `<div class="wr-gl">${glass(td)}</div>` : ''}<p>Your top drink</p><h2>${esc(nameOf(w.top))}</h2><p>Had ${times(tc)}${tr ? ` · ${'★'.repeat(tr)}` : ''}</p><p class="wr-quip">${topLine}</p>${w.ids.length > 1 ? `<p class="wr-sub">Runner up: ${esc(nameOf(w.ids[1]))}</p>` : ''}`);
+  // Spirit
+  const topSec = Object.entries(w.sections).sort((a, b) => b[1] - a[1])[0];
+  if (topSec) S.push(`<p>This ${unit} you were</p><h2>${esc(SECTION_PERSON[topSec[0]] || topSec[0])}</h2><p class="wr-quip">${esc(SECTION_ROAST[topSec[0]] || 'Interesting choice. We will leave it there.')}</p><div class="wr-bars">${bars(w.sections, w.n)}</div>`);
+  // Mood
+  const ref = Math.round((w.style.refreshing || 0) / n * 100);
+  const alc = (w.spirit.dark || 0) + (w.spirit.light || 0), dark = alc ? Math.round((w.spirit.dark || 0) / alc * 100) : 0;
+  const moodLine = ref >= 70 ? 'Mostly refreshing. Basically a smoothie with ambition.'
+    : ref <= 30 ? 'Mostly boozy. Mixers are for the weak, apparently.'
+    : 'A balanced diet of booze and bubbles. Very Switzerland of you.';
+  const darkLine = !alc ? '' : dark >= 70 ? ' Dark spirits only. Brooding.' : dark <= 30 ? ' Clear spirits. Clear conscience? Debatable.' : '';
+  S.push(`<p>Your mood</p><h2>${ref >= 50 ? `${ref}% refreshing` : `${100 - ref}% boozy`}</h2><p class="wr-quip">${moodLine}${darkLine}</p><div class="wr-split"><i style="--w:${100 - ref}%"></i><span>Boozy ${100 - ref}%</span><span>Refreshing ${ref}%</span></div>${alc ? `<div class="wr-split b"><i style="--w:${dark}%"></i><span>Dark spirit ${dark}%</span><span>Light spirit ${100 - dark}%</span></div>` : ''}`);
+  // Day
+  const maxDay = Math.max(...w.days), best = w.days.indexOf(maxDay), oneDay = w.days.filter(v => v).length === 1 && n > 2;
+  S.push(`<p>Your go-to day</p><h2>${DAYS[best]}</h2><p class="wr-quip">${oneDay ? `Every single drink on a ${DAYS[best]}. Efficient, if nothing else.` : DAY_ROAST[best]}</p><div class="wr-days">${w.days.map((v, i) => `<div><i style="--h:${maxDay ? Math.max(4, Math.round(v / maxDay * 100)) : 4}%"></i><span>${DAYS[i][0]}</span></div>`).join('')}</div>`);
+  // Discoveries
+  S.push(w.fresh.length
+    ? `<p>New discoveries</p><h2>${plural(w.fresh.length, 'first-time try', 'first-time tries')}</h2><p class="wr-quip">${w.fresh.length >= 3 ? 'Look at you, branching out. Growth.' : 'Baby steps. We see you trying.'}</p><ul class="wr-list">${w.fresh.slice(0, 5).map(id => `<li><span>${esc(nameOf(id))}</span><b>${rate[id] ? '★'.repeat(rate[id]) : 'Not rated'}</b></li>`).join('')}</ul>${w.fresh.some(id => !rate[id]) ? "<p class=\"wr-sub\">Rate them. We're not mind readers.</p>" : ''}`
+    : `<p>New discoveries</p><h2>Zero new drinks</h2><p class="wr-quip">${D.length} recipes in here and you chose loyalty. Adorable.</p><button class="wr-btn" data-wgo="maker">Fine, open the maker</button>`);
+  // Balance
+  const perWeek = w.std / (unit === 'week' ? 1 : Math.max(1, w.elapsed / 7));
+  const stdLine = perWeek >= 14 ? "We're not judging. (We're judging a little.)"
+    : perWeek >= 6 ? "Middle of the road. Your liver is shrugging, not screaming."
+    : 'Practically a wellness influencer.';
+  const freeLine = w.freeDays === 0 ? ' Zero alcohol-free days. Your liver has lodged a formal complaint.'
+    : w.freeDays >= Math.ceil(w.elapsed * 0.7) ? ' Mostly dry days. Who even are you?' : '';
+  S.push(`<p>The damage</p><div class="wr-big" data-count="${w.std}" data-dec="1">${w.std}</div><p>standard drinks, roughly</p><p class="wr-quip">${stdLine}${freeLine}</p><div class="wr-pair"><div><b>${w.freeDays}</b><span>alcohol-free ${w.freeDays === 1 ? 'day' : 'days'}${p.current ? ' so far' : ''}</span></div><div><b>${w.freeDrinks}</b><span>${w.freeDrinks === 1 ? 'mocktail' : 'mocktails'}${w.freeDrinks ? '' : '. Not one.'}</span></div></div>`);
+  // Personality
+  const ps = persona(w); wr.persona = ps;
+  S.push(`<p>Your drinking personality is</p><h1 class="wr-ps">${ps.title}</h1><p class="wr-quip">${esc(ps.line)}</p>`);
+  // Group
+  if (SYNC && me) {
+    S.push('<div id="wrBoard" class="wr-grp"><p>The leaderboard</p><h2>Loading…</h2></div>');
+    S.push('<div id="wrGroup" class="wr-grp"><p>Group awards</p><h2>Loading…</h2></div>');
+  }
+  // Summary
+  S.push(`<p class="wr-k">${p.label}</p><h2>${who} ${unit}, wrapped</h2><div class="wr-sum"><div><span>Drinks</span><b>${n}</b></div><div><span>Different</span><b>${w.ids.length}</b></div><div class="wide"><span>Top drink</span><b>${esc(nameOf(w.top))}</b></div><div><span>New tries</span><b>${w.fresh.length}</b></div><div><span>Go-to day</span><b>${DAYS[best].slice(0, 3)}</b></div><div class="wide"><span>Personality</span><b>${ps.title}</b></div></div><p class="wr-quip">${pickLine(['Same time next ' + unit + '? Your liver says no.', "That's a wrap. Drink some water.", 'Screenshot it before you forget it happened.'], 'end')}</p><div class="wr-acts"><button class="wr-btn" id="wrShare">Share</button><button class="wr-btn ghost" id="wrDone">Done</button></div>`);
+  return S;
+}
+
+const RANK_ROAST = {
+  first: ['Someone please check on them.', 'An achievement, technically.', 'Their liver has asked for a transfer.', 'Undisputed. Unwell, possibly.'],
+  second: ['So close. Try harder. (Actually, don\'t.)', 'Always the bridesmaid.', 'Silver. Respectable chaos.'],
+  third: ['Bronze. Participation with extra steps.', 'Podium finish, somehow.'],
+  last: ['Allegedly "just the one".', 'The sensible one. Boring, but sensible.', 'Were you even there?'],
+  middle: ['Solidly mid-table.', 'Neither hero nor villain.', 'Present and accounted for.']
+};
+const groupCache = {};
+async function fillGroup(p) {
+  const key = p.s + '-' + p.e, unit = p.unit;
+  const set = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
+  try {
+    const g = groupCache[key] || (groupCache[key] = (await api({ action: 'group', code, start: p.s, end: p.e })).group);
+    const lb = (g.leaderboard || []).filter(x => x.drinks || x.mocktails);
+    if (!lb.length) {
+      set('wrBoard', `<p>The leaderboard</p><h2>Empty</h2><p class="wr-quip">Nobody on the group slide has logged a drink this ${unit}. Either it was a very dry ${unit}, or everyone's lying.</p>`);
+      set('wrGroup', '<p>Group awards</p><h2>Nothing to hand out</h2><p class="wr-quip">The trophy cabinet remains empty.</p>');
+      return;
+    }
+    let rank = 0, prev = null;
+    const rows = lb.map((x, i) => {
+      if (prev === null || x.drinks !== prev) rank = i + 1;
+      prev = x.drinks;
+      const tier = lb.length === 1 ? 'first' : rank === 1 ? 'first' : i === lb.length - 1 ? 'last' : rank === 2 ? 'second' : rank === 3 ? 'third' : 'middle';
+      const mine = me && x.name.toLowerCase() === me.toLowerCase();
+      return { ...x, rank, mine, quip: pickLine(RANK_ROAST[tier], 'rank' + x.name) };
+    });
+    const meRow = rows.find(r => r.mine);
+    const ord = r => r + (r % 10 === 1 && r % 100 !== 11 ? 'st' : r % 10 === 2 && r % 100 !== 12 ? 'nd' : r % 10 === 3 && r % 100 !== 13 ? 'rd' : 'th');
+    const youLine = !meRow ? "You're not on it. Hidden in Settings, or genuinely well behaved?"
+      : lb.length === 1 ? "Just you on the board. Drinking alone, statistically speaking."
+      : meRow.rank === 1 ? 'You came first. We are not sure that is a good thing.'
+      : meRow === rows[rows.length - 1] ? `You came last out of ${lb.length}. Lightweight.`
+      : `You came ${ord(meRow.rank)} out of ${lb.length}. ${meRow.rank === 2 ? 'So close to infamy.' : 'Unremarkable, in the best way.'}`;
+    set('wrBoard', `<p>The leaderboard</p><h2>Most drinks this ${unit}</h2><ol class="wr-lb">${rows.map(r => `<li class="${r.mine ? 'wr-me' : ''}"><span class="rk">${r.rank}</span><span class="nm"><b>${esc(r.name)}</b><small>${esc(r.quip)}</small></span><span class="ct"><b>${r.drinks}</b><small>${r.drinks === 1 ? 'drink' : 'drinks'}${r.mocktails ? ` + ${r.mocktails} mocktail${r.mocktails > 1 ? 's' : ''}` : ''}</small></span></li>`).join('')}</ol><p class="wr-quip">${youLine}</p>`);
+    const names = a => esc(a.names.length > 2 ? a.names.slice(0, 2).join(', ') + ' and others' : a.names.join(' and '));
+    const AW = { adventurous: 'Will drink anything once.', explorer: "Clearly hasn't found 'the one' yet.", mocktail: 'The responsible one. Somebody had to be.', critic: 'Has opinions. So many opinions.' };
+    set('wrGroup', `<p>Group awards</p><h2>And the winners are</h2>` +
+      (g.popular ? `<div class="wr-aw"><span>Group favourite</span><b>${esc(nameOf(g.popular.id))}</b><small>had by ${plural(g.popular.people, 'person', 'people')}. Groupthink at its finest.</small></div>` : '') +
+      (g.topRated ? `<div class="wr-aw"><span>Highest rated</span><b>${esc(nameOf(g.topRated.id))}</b><small>★ ${g.topRated.avg} from ${g.topRated.raters} people. Rare consensus.</small></div>` : '') +
+      g.awards.map(a => `<div class="wr-aw"><span>${esc(a.title)}</span><b>${names(a)}</b><small>${a.value} ${esc(a.unit)}. ${esc(AW[a.key] || '')}</small></div>`).join(''));
+  } catch (e) {
+    const msg = navigator.onLine ? "The Google Sheet isn't answering. Probably hungover." : 'Connect to the internet to see how badly everyone else did.';
+    set('wrBoard', `<p>The leaderboard</p><h2>Can't load it</h2><p class="wr-quip">${msg}</p>`);
+    set('wrGroup', `<p>Group awards</p><h2>Can't load them</h2><p class="wr-quip">${msg}</p>`);
+  }
+}
+
+const wr = { p: null, slides: [], i: 0 };
+function openWrapped(k) {
+  wr.p = period(k || 'week');
+  wr.slides = wrSlides(wr.p);
+  wr.i = 0;
+  const o = $('#wrapped');
+  o.hidden = false;
+  document.body.style.overflow = 'hidden';
+  showSlide();
+  o.focus();
+}
+function closeWrapped() { $('#wrapped').hidden = true; document.body.style.overflow = ''; keepScroll(render); }
+function showSlide() {
+  const i = wr.i, g = GRADS[i % GRADS.length], o = $('#wrapped');
+  o.style.setProperty('--g1', g[0]); o.style.setProperty('--g2', g[1]);
+  $('#wrBars').innerHTML = wr.slides.map((_, j) => `<i class="${j < i ? 'done' : j === i ? 'now' : ''}"></i>`).join('');
+  const st = $('#wrStage');
+  st.innerHTML = `<section class="wr-s">${wr.slides[i]}</section>`;
+  if (st.querySelector('#wrGroup, #wrBoard')) fillGroup(wr.p);
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  requestAnimationFrame(() => st.querySelector('.wr-s').classList.add('in'));
+  st.querySelectorAll('[data-count]').forEach(el => {
+    const to = +el.dataset.count, dec = el.dataset.dec ? 1 : 0;
+    if (reduce || !to) return;
+    const t0 = performance.now();
+    const step = t => { const f = Math.min(1, (t - t0) / 800), v = to * (1 - Math.pow(1 - f, 3)); el.textContent = v.toFixed(dec); if (f < 1) requestAnimationFrame(step); else el.textContent = String(to); };
+    requestAnimationFrame(step);
+  });
+}
+function wrMove(dir) {
+  const n = wr.i + dir;
+  if (n < 0) return;
+  if (n >= wr.slides.length) { closeWrapped(); return; }
+  wr.i = n; showSlide();
+}
+$('#wrapped').addEventListener('click', e => {
+  const wp = e.target.closest('[data-wp]');
+  if (wp) { wr.p = period(wp.dataset.wp); wr.slides = wrSlides(wr.p); showSlide(); return; }
+  if (e.target.closest('#wrX') || e.target.closest('#wrDone')) { closeWrapped(); return; }
+  if (e.target.closest('#wrShare')) { shareWrapped(); return; }
+  const go = e.target.closest('[data-wgo]');
+  if (go) { closeWrapped(); location.hash = go.dataset.wgo; return; }
+  if (e.target.closest('button, a')) return;
+  const r = e.currentTarget.getBoundingClientRect();
+  wrMove(e.clientX - r.left < r.width * 0.3 ? -1 : 1);
+});
+$('#wrapped').addEventListener('keydown', e => {
+  if (e.key === 'Escape') closeWrapped();
+  else if (e.key === 'ArrowRight' || e.key === ' ') { e.preventDefault(); wrMove(1); }
+  else if (e.key === 'ArrowLeft') wrMove(-1);
+});
+
+/* Share card: a 1080 x 1920 picture of your Wrapped, ready for a story or a message. */
+async function shareWrapped() {
+  const btn = $('#wrShare'); if (btn) { btn.disabled = true; btn.textContent = 'Making picture…'; }
+  try {
+    try { await Promise.all([document.fonts.load('600 80px Unbounded'), document.fonts.load('600 40px Inter')]); } catch (e) {}
+    const w = wr.stats, p = wr.p, c = document.createElement('canvas');
+    c.width = 1080; c.height = 1920;
+    const g = c.getContext('2d');
+    const bg = g.createLinearGradient(0, 0, 1080, 1920);
+    bg.addColorStop(0, '#f2551d'); bg.addColorStop(0.55, '#c2185b'); bg.addColorStop(1, '#6b2fd6');
+    g.fillStyle = bg; g.fillRect(0, 0, 1080, 1920);
+    g.fillStyle = 'rgba(255,255,255,.08)';
+    [[900, 260, 320], [120, 1500, 380], [980, 1700, 200]].forEach(([x, y, r]) => { g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill(); });
+    const wrap = (text, x, y, max, lh) => {
+      const words = String(text).split(' '); let line = '';
+      for (const wd of words) { const t = line ? line + ' ' + wd : wd; if (g.measureText(t).width > max && line) { g.fillText(line, x, y); y += lh; line = wd; } else line = t; }
+      g.fillText(line, x, y); return y + lh;
+    };
+    g.fillStyle = '#fff';
+    g.font = '600 38px Inter, system-ui, sans-serif'; g.fillText('HOME BAR WRAPPED', 90, 190);
+    g.font = '600 92px Unbounded, Inter, sans-serif';
+    let y = wrap(`${me ? me + "'s" : 'My'} ${p.unit} in drinks`, 90, 330, 900, 110);
+    g.font = '500 44px Inter, system-ui, sans-serif'; g.globalAlpha = 0.85; g.fillText(p.label, 90, y + 10); g.globalAlpha = 1;
+    y += 150;
+    const rows = [['Drinks', String(w.n)], ['Different drinks', String(w.ids.length)], ['Top drink', nameOf(w.top)], ['New tries', String(w.fresh.length)], ['Personality', wr.persona.title]];
+    for (const [k, v] of rows) {
+      g.font = '600 36px Inter, system-ui, sans-serif'; g.globalAlpha = 0.8; g.fillText(k.toUpperCase(), 90, y); g.globalAlpha = 1;
+      g.font = '600 70px Unbounded, Inter, sans-serif'; y = wrap(v, 90, y + 86, 900, 84) + 40;
+    }
+    g.font = 'italic 500 38px Inter, system-ui, sans-serif'; g.globalAlpha = 0.9; wrap(wr.persona.line, 90, Math.min(y + 10, 1700), 900, 50); g.globalAlpha = 1;
+    g.font = '600 36px Inter, system-ui, sans-serif'; g.globalAlpha = 0.85; g.fillText('Made with Home Bar', 90, 1840); g.globalAlpha = 1;
+    const blob = await new Promise(r => c.toBlob(r, 'image/png'));
+    const file = new File([blob], `home-bar-wrapped-${p.unit}.png`, { type: 'image/png' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file], title: 'My Home Bar Wrapped' }).catch(() => {});
+    } else {
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = file.name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    }
+  } finally { if (btn) { btn.disabled = false; btn.textContent = 'Share'; } }
+}
 
 /* ---------------- Start ---------------- */
 route();
