@@ -1,5 +1,5 @@
 // Offline support. Bump VERSION when you change app files so phones pick up the update.
-const VERSION = 'homebar-v1';
+const VERSION = 'homebar-v3';
 const SHELL = ['./', './index.html', './app.js', './data.js', './config.js', './manifest.webmanifest',
   './icon-192.png', './icon-512.png', './apple-touch-icon.png', './icon.svg'];
 

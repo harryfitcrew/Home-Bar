@@ -23,12 +23,13 @@ const REP = { All: 'Aperol Spritz', Cocktails: 'Cosmopolitan', Mocktails: 'Shirl
 const ordered = (pref, have) => [...pref.filter(x => have.includes(x)), ...have.filter(x => !pref.includes(x))];
 
 let I = [], D = [], ING = {}, CATS = [], TYPES = ['All'], DC = [];
-const st = { v: 'ingredients', q: '', ty: 'All', tl: 'any', f: { ingredients: 'all', drinks: 'all', recipes: 'all' }, open: null };
+const st = { v: 'ingredients', q: '', ty: 'All', tl: 'any', f: { ingredients: 'all', drinks: 'all', recipes: 'all' }, open: null,
+  mk: { style: 'any', spirit: 'any', strength: 'any', near: false, pick: null, seen: [], shaking: false } };
 
 function applyData(data) {
-  I = (data.ingredients || []).map(x => [String(x[0]), String(x[1]), String(x[2])]);
+  I = (data.ingredients || []).map(x => [String(x[0]), String(x[1]), String(x[2]), typeof x[3] === 'number' ? x[3] : null]);
   ING = {};
-  I.forEach(x => { ING[x[0]] = { id: x[0], n: x[1], cat: x[2] }; });
+  I.forEach(x => { ING[x[0]] = { id: x[0], n: x[1], cat: x[2], abv: x[3] }; });
   D = (data.drinks || []).map(d => ({
     ...d,
     y: d.y || [],
@@ -49,18 +50,17 @@ applyData(cachedData || window.DEFAULT_DATA || { ingredients: [], drinks: [] });
 let me = LS.get('homebar.me', null);
 let code = LS.get('homebar.code', '');
 const pkey = n => 'homebar.p.' + (n || '~this-phone').toLowerCase();
-let P, owned, tools, fav;
-function loadPersonLocal() {
-  P = LS.get(pkey(me), null) || { owned: [], tools: [], fav: [], updated: 0, dirty: false };
-  owned = new Set(P.owned); tools = new Set(P.tools); fav = new Set(P.fav);
+let P, owned, tools, rate;
+// Older versions saved favourites; each one becomes a 5 star rating.
+const ratingsOf = o => { const r = { ...(o.rate || {}) }; (o.fav || []).forEach(k => { if (!r[k]) r[k] = 5; }); return r; };
+function usePerson(o) {
+  P = { owned: o.owned || [], tools: o.tools || [], rate: ratingsOf(o), updated: o.updated || 0, dirty: !!o.dirty };
+  owned = new Set(P.owned); tools = new Set(P.tools); rate = { ...P.rate };
 }
-function adopt(S) {
-  P = { owned: S.owned || [], tools: S.tools || [], fav: S.fav || [], updated: S.updated || 0, dirty: false };
-  LS.set(pkey(me), P);
-  owned = new Set(P.owned); tools = new Set(P.tools); fav = new Set(P.fav);
-}
+function loadPersonLocal() { usePerson(LS.get(pkey(me), null) || {}); }
+function adopt(S) { usePerson({ ...S, dirty: false }); LS.set(pkey(me), P); }
 function changed() {
-  P.owned = [...owned]; P.tools = [...tools]; P.fav = [...fav];
+  P.owned = [...owned]; P.tools = [...tools]; P.rate = { ...rate };
   P.updated = Date.now(); P.dirty = true;
   LS.set(pkey(me), P);
   schedulePush();
@@ -142,7 +142,7 @@ async function push(inner) {
   const sent = P.updated, who = me;
   pushing = (async () => {
     try {
-      const r = await api({ action: 'save', code, name: who, owned: P.owned, tools: P.tools, fav: P.fav, updated: sent }, true);
+      const r = await api({ action: 'save', code, name: who, owned: P.owned, tools: P.tools, rate: P.rate, updated: sent }, true);
       if (who !== me) return;
       if (r.person && r.person.updated > sent && r.person.updated > P.updated) { adopt(r.person); keepScroll(render); }
       else if (P.updated === sent) { P.dirty = false; LS.set(pkey(me), P); }
@@ -204,8 +204,7 @@ $('#wForm').addEventListener('submit', async e => {
     loadPersonLocal();
     // First sign-in as a new person: keep anything ticked before signing in.
     if (wasAnon && !r.person && !P.updated && prevP.updated) {
-      P = { ...prevP, dirty: true }; LS.set(pkey(me), P);
-      owned = new Set(P.owned); tools = new Set(P.tools); fav = new Set(P.fav);
+      usePerson({ ...prevP, dirty: true }); LS.set(pkey(me), P);
     }
     takeData(r);
     if (r.person && !(P.dirty && P.updated >= r.person.updated)) adopt(r.person);
@@ -271,6 +270,77 @@ const toolsOf = d => {
   return d._t = TOOLS.map(x => x[0]).filter(k => r.has(k));
 };
 const noTools = d => !toolsOf(d).some(k => k !== 'jigger');
+
+/* Drink profile: boozy or refreshing, dark or light spirit, strong, light or alcohol-free.
+   Worked out from the recipe; the Sheet's Style, Spirit and Strength columns override it. */
+const DEFAULT_ABV = { vodka: 40, bourbon: 40, whiskey: 40, brandy: 37.5, cognac: 40, rum: 37.5, gin: 40, tequila: 38,
+  cointreau: 40, triplesec: 30, aperol: 11, kahlua: 20, baileys: 17, curacao: 25, bianco: 15, rosso: 15, campari: 25, prosecco: 11,
+  ango: 44, orbit: 28, dryverm: 18, cherrybrandy: 24, benedictine: 40, malibu: 21, peach: 20, amaretto: 24, jager: 35, redwine: 13, beer: 5 };
+const DARK = new Set(['bourbon', 'whiskey', 'brandy', 'cognac', 'kahlua', 'baileys', 'jager', 'amaretto', 'redwine', 'cherrybrandy', 'benedictine', 'rosso', 'campari']);
+const FRESH = new Set(['soda', 'tonic', 'lemonade', 'cola', 'gingerbeer', 'gingerale', 'cranberry', 'oj', 'pineapple', 'grapefruit', 'apple', 'energy', 'tomato', 'passion', 'lime', 'lemon', 'prosecco', 'elder', 'limecordial', 'strawberry', 'redwine']);
+const BASE = new Set(['vodka', 'bourbon', 'whiskey', 'brandy', 'cognac', 'rum', 'gin', 'tequila']);
+const STRONG_AT = 1.6; // standard drinks (10 g of alcohol) per serve
+const abvOf = id => ING[id] && typeof ING[id].abv === 'number' ? ING[id].abv : (DEFAULT_ABV[id] || 0);
+function mlOf(id, a) {
+  a = String(a).toLowerCase(); let m;
+  if ((m = a.match(/(\d+(?:\.\d+)?)\s*ml/))) return +m[1];
+  if (/^top/.test(a)) return 120;
+  if ((m = a.match(/(\d+)\s*dash/))) return m[1] * 0.8;
+  if (/drop/.test(a)) return 0.5;
+  if ((m = a.match(/(\d+)\s*tbsp/))) return m[1] * 15;
+  if ((m = a.match(/(\d+)\s*tsp/))) return m[1] * 5;
+  if ((m = a.match(/(\d+)\s*scoop/))) return m[1] * 60;
+  if (/glass/.test(a)) return 330;
+  if ((m = a.match(/(\d+)\s*hulled/))) return m[1] * 12;
+  if (/½/.test(a)) return 15;
+  if (id === 'egg') return /white/.test(a) ? 30 : 45;
+  return 0;
+}
+function kind(d) {
+  if (d._k) return d._k;
+  let total = 0, fresh = 0, alc = 0, top = null, topAlc = 0, base = null, baseAlc = 0;
+  for (const x of d.i) {
+    if (x[2]) continue;
+    const ids = alts(x[0]), id = ids[0], v = mlOf(id, x[1]), a = v * abvOf(id) / 100;
+    total += v; alc += a;
+    if (ids.some(k => FRESH.has(k))) fresh += v;
+    if (a > topAlc) { topAlc = a; top = { id, amt: String(x[1]) }; }
+    if (BASE.has(id) && a > baseAlc) { baseAlc = a; base = { id, amt: String(x[1]) }; }
+  }
+  const method = d.m.join(' ');
+  const hw = method.match(/about (\d+) ml[^.]*water/i); if (hw) total += +hw[1];
+  const sv = method.match(/serves (\d+)/i), serves = sv ? +sv[1] : 1;
+  const std = Math.round(alc * 0.789 / 10 / serves * 10) / 10;
+  const hot = /\bhot\b|boiled|warm everything|simmer/i.test(method + ' ' + d.i.map(x => x[1]).join(' '));
+  const free = std < 0.15, main = base || top;
+  const k = {
+    style: !hot && total > 0 && fresh / total >= 0.45 ? 'refreshing' : 'boozy',
+    spirit: free ? 'none' : (DARK.has(main.id) || (main.id === 'rum' && /dark/i.test(main.amt))) ? 'dark' : 'light',
+    strength: free ? 'free' : std >= STRONG_AT ? 'strong' : 'light',
+    std: free ? 0 : std
+  };
+  if (d.st) k.style = d.st;
+  if (d.sp) k.spirit = d.sp;
+  if (d.str) { k.strength = d.str; if (d.str === 'free') { k.spirit = 'none'; k.std = 0; } }
+  return d._k = k;
+}
+const profile = d => {
+  const k = kind(d);
+  return [k.style === 'boozy' ? 'Boozy' : 'Refreshing',
+    k.spirit === 'none' ? null : (k.spirit === 'dark' ? 'Dark spirit' : 'Light spirit'),
+    k.strength === 'free' ? 'Alcohol-free' : (k.strength === 'strong' ? 'Strong' : 'Light'),
+    k.std ? `about ${k.std} standard drink${k.std === 1 ? '' : 's'}` : null].filter(Boolean).join(' · ');
+};
+
+/* Ratings */
+const star = (on, size) => `<svg viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true"><path d="M12 2.8l2.8 5.8 6.3.9-4.6 4.4 1.1 6.3L12 17.2l-5.6 3 1.1-6.3L2.9 9.5l6.3-.9z" fill="${on ? '#f5a524' : 'none'}" stroke="${on ? '#f5a524' : 'currentColor'}" stroke-width="1.6" stroke-linejoin="round"/></svg>`;
+const stars = (id, n) => `<div class="stars" role="radiogroup" aria-label="Your rating">${[1, 2, 3, 4, 5].map(i => `<button class="st" role="radio" aria-checked="${n === i}" aria-label="${i} star${i > 1 ? 's' : ''}" data-star="${id}" data-n="${i}">${star(i <= n, 30)}</button>`).join('')}${n ? `<button class="st-clear" data-star="${id}" data-n="0">Clear</button>` : ''}</div>`;
+function setRating(id, n) {
+  const d = D.find(x => slug(x.n) === id);
+  if (n) rate[id] = n; else delete rate[id];
+  changed();
+  if (d) toast(n === 5 ? `${d.n} added to your favourites` : n ? `${d.n}: ${n} out of 5` : `Rating cleared for ${d.n}`);
+}
 const alts = id => id.split('|'), has = id => alts(id).some(a => owned.has(a)), label = id => alts(id).map(a => ING[a] ? ING[a].n : a).join(' or ');
 const req = d => d.i.filter(x => !x[2]);
 const miss = d => req(d).filter(x => !has(x[0])).map(x => x[0]);
@@ -301,8 +371,8 @@ const glass = d => {
 };
 
 /* ---------------- Views ---------------- */
-const CH = { ingredients: [['all', 'All'], ['have', 'In my bar'], ['buy', 'To buy']], drinks: [['all', 'All'], ['can', 'Can make'], ['one', '1 away'], ['fav', '♥ Favourites']], recipes: [['all', 'All'], ['can', 'Can make']] };
-const TITLE = { ingredients: 'Ingredients', drinks: 'Drinks', recipes: 'How to make' };
+const CH = { ingredients: [['all', 'All'], ['have', 'In my bar'], ['buy', 'To buy']], drinks: [['all', 'All'], ['can', 'Can make'], ['one', '1 away'], ['rated', '★ Rated']], recipes: [['all', 'All'], ['can', 'Can make']], maker: [] };
+const TITLE = { ingredients: 'Ingredients', drinks: 'Drinks', recipes: 'How to make', maker: 'Cocktail maker' };
 
 function stat() {
   const can = D.filter(d => !miss(d).length).length, have = I.filter(x => owned.has(x[0])).length;
@@ -350,14 +420,13 @@ function filt() {
     if (st.v === 'drinks' && st.ty !== 'All' && !d.y.includes(st.ty)) return false;
     if (st.tl === 'none' && !noTools(d)) return false;
     if (st.tl === 'mine' && !toolsOf(d).every(k => k === 'jigger' || tools.has(k))) return false;
-    return (f === 'fav' && fav.has(slug(d.n))) || f === 'all' || (f === 'can' && !m) || (f === 'one' && m === 1);
+    return (f === 'rated' && rate[slug(d.n)]) || f === 'all' || (f === 'can' && !m) || (f === 'one' && m === 1);
   });
 }
 
-const heart = on => `<svg viewBox="0 0 24 24" width="22" height="22" fill="${on ? 'var(--acc)' : 'none'}" stroke="${on ? 'var(--acc)' : 'currentColor'}" stroke-width="1.8" stroke-linejoin="round"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg>`;
 function card(d) {
-  const m = miss(d), id = slug(d.n), on = fav.has(id);
-  return `<div class="card" role="button" tabindex="0" data-go="${id}">${glass(d)}<span class="cd"><b>${esc(d.n)}</b><span>${esc(req(d).map(x => label(x[0])).join(', '))}</span><span class="tline">${noTools(d) ? 'No tools needed' : 'Tools: ' + toolsOf(d).filter(k => k !== 'jigger').map(k => TN[k].replace('Cocktail ', '').replace(' (measure)', '').toLowerCase()).join(', ')}</span></span>${m.length ? `<span class="pill no">Need ${esc(m.map(label).join(', '))}</span>` : '<span class="pill ok">Ready</span>'}<button class="fav" data-fav="${id}" aria-pressed="${on}" aria-label="${on ? 'Remove from' : 'Add to'} favourites">${heart(on)}</button></div>`;
+  const m = miss(d), id = slug(d.n), n = rate[id] || 0;
+  return `<div class="card" role="button" tabindex="0" data-go="${id}">${glass(d)}<span class="cd"><b>${esc(d.n)}</b><span>${esc(req(d).map(x => label(x[0])).join(', '))}</span><span class="tline">${noTools(d) ? 'No tools needed' : 'Tools: ' + toolsOf(d).filter(k => k !== 'jigger').map(k => TN[k].replace('Cocktail ', '').replace(' (measure)', '').toLowerCase()).join(', ')}</span></span>${m.length ? `<span class="pill no">Need ${esc(m.map(label).join(', '))}</span>` : '<span class="pill ok">Ready</span>'}<button class="fav${n ? ' on' : ''}" data-rate="${id}" aria-label="${n ? `Rated ${n} out of 5. Change rating` : 'Rate'} ${esc(d.n)}">${star(!!n, 22)}${n ? `<b>${n}</b>` : ''}</button></div>`;
 }
 
 function vDrinks() {
@@ -366,12 +435,15 @@ function vDrinks() {
     const all = t === 'All' ? D : D.filter(d => d.y.includes(t)), r = D.find(d => d.n === REP[t]) || all[0] || D[0], can = all.filter(d => !miss(d).length).length;
     return `<button class="ty" role="listitem" data-ty="${esc(t)}" aria-pressed="${st.ty === t}">${r ? glass(r) : ''}<b>${t === 'All' ? 'All drinks' : esc(t)}</b><span>${can} of ${all.length} ready</span></button>`;
   }).join('')}</div>`;
-  if (!ds.length) return h + `<p class="empty">${st.f.drinks === 'fav' && !fav.size ? 'No favourites yet. Tap the heart on any drink to save it here.' : 'No drinks match.'}</p>`;
-  for (const c of DC) {
-    const g = ds.filter(d => d.c === c);
-    if (!g.length) continue;
-    h += `<h2 class="grp">${esc(c)}<small>${g.filter(d => !miss(d).length).length} ready</small></h2><div class="list">` + g.map(card).join('') + '</div>';
+  if (!ds.length) return h + `<p class="empty">${st.f.drinks === 'rated' && !Object.keys(rate).length ? 'No ratings yet. Tap the star on any drink you have tried and rate it out of 5. Your 5 star drinks become favourites.' : 'No drinks match.'}</p>`;
+  const group = (title, g) => g.length ? `<h2 class="grp">${title}<small>${g.filter(d => !miss(d).length).length} ready</small></h2><div class="list">` + g.map(card).join('') + '</div>' : '';
+  if (st.f.drinks === 'rated') {
+    for (let n = 5; n >= 1; n--) h += group(n === 5 ? '★ Favourites' : `${n} star${n > 1 ? 's' : ''}`, ds.filter(d => rate[slug(d.n)] === n));
+    return h;
   }
+  const favs = ds.filter(d => rate[slug(d.n)] === 5);
+  h += group('★ Favourites', favs);
+  for (const c of DC) h += group(esc(c), ds.filter(d => d.c === c && rate[slug(d.n)] !== 5));
   return h;
 }
 
@@ -384,10 +456,63 @@ function vRec() {
     if (!g.length) continue;
     h += `<h2 class="grp">${esc(c)}<small>${g.length}</small></h2><div class="list">` + g.map(d => {
       const m = miss(d), id = slug(d.n), gl = SH[d.g] ? d.g : 'highball';
-      return `<details class="rc" id="r-${id}"${st.open === id ? ' open' : ''}><summary>${glass(d)}<span class="cd"><b>${esc(d.n)}</b><span>${gl === 'highball' ? 'Tall glass' : gl[0].toUpperCase() + gl.slice(1) + ' glass'}</span></span>${m.length ? `<span class="pill no">Need ${m.length}</span>` : '<span class="pill ok">Ready</span>'}</summary><div class="body"><h4>Ingredients</h4><ul class="ing">${d.i.map(x => `<li class="${x[2] ? 'opt' : has(x[0]) ? '' : 'miss'}"><span class="amt">${esc(x[1])}</span><span>${esc(label(x[0]))}${x[2] ? ' (optional)' : has(x[0]) ? '' : ' · need'}</span></li>`).join('')}</ul><h4>Tools</h4><p class="tl">${toolsOf(d).length ? toolsOf(d).map(k => `<span class="${k === 'jigger' || tools.has(k) ? '' : 'miss'}">${TN[k]}</span>`).join('') : '<span>None, just the glass</span>'}</p><h4>Method</h4><ol class="steps">${d.m.map(s => `<li>${esc(s)}</li>`).join('')}</ol>${d.t ? `<p class="tip">${esc(d.t)}</p>` : ''}</div></details>`;
+      return `<details class="rc" id="r-${id}"${st.open === id ? ' open' : ''}><summary>${glass(d)}<span class="cd"><b>${esc(d.n)}</b><span>${gl === 'highball' ? 'Tall glass' : gl[0].toUpperCase() + gl.slice(1) + ' glass'}${rate[id] ? ` · <span class="rs">★ ${rate[id]}</span>` : ''}</span></span>${m.length ? `<span class="pill no">Need ${m.length}</span>` : '<span class="pill ok">Ready</span>'}</summary><div class="body">${recipeBody(d)}</div></details>`;
     }).join('') + '</div>';
   }
   return h;
+}
+
+function recipeBody(d) {
+  const id = slug(d.n);
+  return `<p class="prof">${esc(profile(d))}</p><h4>Ingredients</h4><ul class="ing">${d.i.map(x => `<li class="${x[2] ? 'opt' : has(x[0]) ? '' : 'miss'}"><span class="amt">${esc(x[1])}</span><span>${esc(label(x[0]))}${x[2] ? ' (optional)' : has(x[0]) ? '' : ' · need'}</span></li>`).join('')}</ul><h4>Tools</h4><p class="tl">${toolsOf(d).length ? toolsOf(d).map(k => `<span class="${k === 'jigger' || tools.has(k) ? '' : 'miss'}">${TN[k]}</span>`).join('') : '<span>None, just the glass</span>'}</p><h4>Method</h4><ol class="steps">${d.m.map(s => `<li>${esc(s)}</li>`).join('')}</ol>${d.t ? `<p class="tip">${esc(d.t)}</p>` : ''}<h4>Your rating</h4>${stars(id, rate[id] || 0)}`;
+}
+
+/* Cocktail maker */
+const MK = [
+  ['style', 'In the mood for', [['boozy', 'Boozy'], ['refreshing', 'Refreshing'], ['any', 'Either']]],
+  ['spirit', 'Spirit', [['dark', 'Dark'], ['light', 'Light'], ['any', 'Either']]],
+  ['strength', 'Strength', [['strong', 'Strong'], ['light', 'Light'], ['free', 'No alcohol'], ['any', 'Any']]]
+];
+function mkMatch(d) {
+  const k = kind(d), o = st.mk;
+  if (o.style !== 'any' && k.style !== o.style) return false;
+  if (o.strength !== 'any' && k.strength !== o.strength) return false;
+  if (o.strength !== 'free' && o.spirit !== 'any' && k.spirit !== o.spirit) return false;
+  return true;
+}
+function mkPool() {
+  const fits = D.filter(mkMatch);
+  return { ready: fits.filter(d => !miss(d).length), near: fits.filter(d => miss(d).length === 1), fits };
+}
+function mkPick() {
+  const p = mkPool(), pool = st.mk.near ? [...p.ready, ...p.near] : p.ready;
+  if (!pool.length) { st.mk.pick = null; return; }
+  let left = pool.filter(d => !st.mk.seen.includes(slug(d.n)));
+  if (!left.length) { st.mk.seen = st.mk.pick ? [st.mk.pick] : []; left = pool.filter(d => slug(d.n) !== st.mk.pick); if (!left.length) left = pool; }
+  // Drinks you rated highly come up more often; ones you rated low come up less.
+  const w = d => ({ 5: 3, 4: 2, 3: 1, 2: 0.5, 1: 0.25 }[rate[slug(d.n)]] || 1);
+  let r = Math.random() * left.reduce((t, d) => t + w(d), 0), pick = left[0];
+  for (const d of left) { r -= w(d); if (r <= 0) { pick = d; break; } }
+  st.mk.pick = slug(pick.n);
+  st.mk.seen.push(st.mk.pick);
+}
+function vMaker() {
+  const o = st.mk, p = mkPool(), n = p.ready.length + (o.near ? p.near.length : 0);
+  let h = '<section class="mk"><p class="mk-intro">Choose what you feel like and I\'ll pick a drink you can make from your bar.</p>';
+  for (const [key, label, opts] of MK) {
+    const off = key === 'spirit' && o.strength === 'free';
+    h += `<div class="mk-q"><h3>${label}</h3><div class="seg${off ? ' off' : ''}" role="radiogroup" aria-label="${label}">${opts.map(([v, l]) => `<button role="radio" data-mk="${key}" data-val="${v}" aria-checked="${o[key] === v}"${off ? ' disabled' : ''}>${l}</button>`).join('')}</div></div>`;
+  }
+  h += `<label class="mk-near"><input type="checkbox" id="mkNear"${o.near ? ' checked' : ''}> Include drinks that need one more ingredient</label>`;
+  h += `<button class="shake${o.shaking ? ' go' : ''}" id="mkGo"${n ? '' : ' disabled'}><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 7h8l-1 13a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1z"/><path d="M8.5 7l.5-3h6l.5 3M10 2h4"/></svg>${o.pick ? 'Shake another' : 'Shake one up'}</button>`;
+  h += `<p class="mk-count">${n ? `${n} drink${n > 1 ? 's' : ''} in your bar match${n > 1 ? '' : 'es'}` : p.fits.length ? 'Nothing in your bar matches yet.' : 'No drinks match that mix. Try changing one of the choices.'}</p>`;
+  if (!n && p.near.length && !o.near) h += `<p class="mk-hint">${p.near.length} would match with one more ingredient, for example ${esc(p.near.slice(0, 3).map(d => `${d.n} (needs ${miss(d).map(label).join(', ')})`).join(', '))}. Tick the box above to include them.</p>`;
+  const d = o.pick && D.find(x => slug(x.n) === o.pick);
+  if (d && !o.shaking) {
+    const m = miss(d);
+    h += `<article class="mk-res" aria-live="polite"><div class="mk-head">${glass(d)}<div><h2>${esc(d.n)}</h2>${m.length ? `<span class="pill no">Need ${esc(m.map(label).join(', '))}</span>` : '<span class="pill ok">Ready</span>'}</div></div><div class="body">${recipeBody(d)}</div><div class="btns"><button class="btn" data-go="${o.pick}">Open in How to make</button></div></article>`;
+  }
+  return h + '</section>';
 }
 
 function render() {
@@ -395,7 +520,8 @@ function render() {
   document.title = 'Home Bar · ' + TITLE[st.v];
   document.querySelectorAll('nav a').forEach(a => a.setAttribute('aria-current', a.dataset.v === st.v ? 'page' : 'false'));
   chips(); stat(); paintMe();
-  $('#view').innerHTML = st.v === 'ingredients' ? vIng() : st.v === 'drinks' ? vDrinks() : vRec();
+  document.querySelector('.tools').hidden = st.v === 'maker';
+  $('#view').innerHTML = st.v === 'ingredients' ? vIng() : st.v === 'drinks' ? vDrinks() : st.v === 'maker' ? vMaker() : vRec();
 }
 function keepScroll(fn) {
   const row = document.querySelector('.types'), sx = row ? row.scrollLeft : 0, sy = window.scrollY;
@@ -427,8 +553,19 @@ $('#chips').addEventListener('click', e => {
 $('#view').addEventListener('click', e => {
   const tk = e.target.closest('[data-tk]');
   if (tk) { const k = tk.dataset.tk; tools.has(k) ? tools.delete(k) : tools.add(k); changed(); keepScroll(render); return; }
-  const fb = e.target.closest('[data-fav]');
-  if (fb) { const k = fb.dataset.fav; fav.has(k) ? fav.delete(k) : fav.add(k); changed(); keepScroll(render); return; }
+  const sb = e.target.closest('[data-star]');
+  if (sb) { setRating(sb.dataset.star, +sb.dataset.n); keepScroll(render); return; }
+  const rb = e.target.closest('[data-rate]');
+  if (rb) { openRate(rb.dataset.rate); return; }
+  const mk = e.target.closest('[data-mk]');
+  if (mk) { st.mk[mk.dataset.mk] = mk.dataset.val; st.mk.seen = []; if (st.mk.pick && !mkMatch(D.find(x => slug(x.n) === st.mk.pick) || {})) st.mk.pick = null; keepScroll(render); return; }
+  if (e.target.closest('#mkGo')) {
+    mkPick(); st.mk.shaking = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    keepScroll(render);
+    if (st.mk.shaking) setTimeout(() => { st.mk.shaking = false; keepScroll(render); const r = document.querySelector('.mk-res'); if (r) r.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 700);
+    else { const r = document.querySelector('.mk-res'); if (r) r.scrollIntoView({ block: 'start' }); }
+    return;
+  }
   const ty = e.target.closest('[data-ty]');
   if (ty) { st.ty = ty.dataset.ty; keepScroll(render); return; }
   const t = e.target.closest('[data-k]');
@@ -436,6 +573,25 @@ $('#view').addEventListener('click', e => {
   const g = e.target.closest('[data-go]');
   if (g) { st.open = g.dataset.go; st.f.recipes = 'all'; location.hash = 'recipes'; }
 });
+$('#view').addEventListener('change', e => {
+  if (e.target.id === 'mkNear') { st.mk.near = e.target.checked; st.mk.seen = []; keepScroll(render); }
+});
+
+/* Rating pop-up for drink cards */
+let rateFor = null;
+function openRate(id) {
+  const d = D.find(x => slug(x.n) === id); if (!d) return;
+  rateFor = id;
+  $('#rTitle').textContent = d.n;
+  $('#rStars').innerHTML = stars(id, rate[id] || 0);
+  $('#rateDlg').showModal();
+}
+$('#rStars').addEventListener('click', e => {
+  const b = e.target.closest('[data-star]'); if (!b) return;
+  setRating(rateFor, +b.dataset.n); $('#rateDlg').close(); keepScroll(render);
+});
+$('#rClose').addEventListener('click', () => $('#rateDlg').close());
+
 $('#view').addEventListener('keydown', e => {
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.card[data-go]')) { e.preventDefault(); e.target.click(); }
 });

@@ -30,8 +30,8 @@ button,input{font:inherit;color:inherit}
 
 header{padding:calc(20px + env(safe-area-inset-top)) 0 8px}
 .top{display:flex;align-items:center;justify-content:space-between;gap:12px}
-header h1{font-size:clamp(28px,7vw,40px)}
-.me{flex:none;display:flex;align-items:center;gap:8px;height:40px;padding:0 6px 0 12px;border-radius:99px;border:1px solid var(--line);background:var(--card);cursor:pointer;font-size:14px;font-weight:600;max-width:55%}
+header h1{font-size:clamp(22px,7vw,40px);overflow-wrap:anywhere}
+.me{flex:none;display:flex;align-items:center;gap:8px;height:40px;padding:0 6px 0 12px;border-radius:99px;border:1px solid var(--line);background:var(--card);cursor:pointer;font-size:14px;font-weight:600;max-width:48%}
 .me span.nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .me i{flex:none;width:28px;height:28px;border-radius:50%;background:var(--acc);color:#fff;display:grid;place-items:center;font-style:normal;font-size:13px;position:relative}
 .me i::after{content:"";position:absolute;right:-1px;bottom:-1px;width:10px;height:10px;border-radius:50%;border:2px solid var(--card);background:var(--dot,transparent)}
@@ -76,8 +76,37 @@ main{padding-top:8px}
 .ty[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}.ty[aria-pressed=true] span{color:inherit;opacity:.75}
 .card{display:flex;gap:12px;align-items:center;padding:12px 14px;border-top:1px solid var(--line);cursor:pointer;width:100%;text-align:left;background:none;border-left:0;border-right:0;border-bottom:0}
 .card:first-child{border-top:0}
-.fav{flex:none;width:44px;height:44px;margin:-6px -8px -6px -4px;border:0;background:none;display:grid;place-items:center;cursor:pointer;color:var(--mut);border-radius:12px}
-.fav[aria-pressed=true] svg{animation:pop .25s}@keyframes pop{50%{transform:scale(1.25)}}
+.fav{flex:none;min-width:44px;height:44px;margin:-6px -8px -6px -4px;padding:0 4px;border:0;background:none;display:flex;align-items:center;justify-content:center;gap:3px;cursor:pointer;color:var(--mut);border-radius:12px;font-size:14px}
+.fav.on{color:#b7740c}.fav.on b{font-weight:700}
+.stars{display:flex;align-items:center;flex-wrap:wrap;margin-left:-8px}
+.st{width:44px;height:44px;border:0;background:none;padding:0;display:grid;place-items:center;cursor:pointer;color:var(--mut);border-radius:10px}
+.st:active svg{transform:scale(1.2)}
+.st-clear{margin-left:6px;height:44px;border:0;background:none;color:var(--mut);text-decoration:underline;cursor:pointer;font-size:14px}
+.prof{margin:6px 0 0;font-size:13px;font-weight:600;color:var(--acc)}
+.rs{color:#b7740c;font-weight:600}
+@media (prefers-color-scheme:dark){.fav.on,.rs{color:#f5a524}}
+
+.mk{padding-top:4px}
+.mk-intro{color:var(--mut);margin:10px 0 0}
+.mk-q h3{font-size:14px;margin:20px 0 8px}
+.seg{display:flex;gap:4px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:4px}
+.seg button{flex:1;min-height:44px;padding:4px 6px;border:0;border-radius:10px;background:none;font-weight:600;font-size:14px;line-height:1.15;cursor:pointer;color:var(--mut)}
+.seg button[aria-checked=true]{background:var(--ink);color:var(--bg)}
+.seg.off{opacity:.4}.seg.off button{cursor:default}
+.mk-near{display:flex;gap:10px;align-items:center;margin:18px 0 0;font-size:14px;cursor:pointer}
+.mk-near input{flex:none;width:22px;height:22px;margin:0;accent-color:var(--acc)}
+.shake{margin-top:20px;width:100%;height:58px;border:0;border-radius:16px;background:var(--acc);color:#fff;font:600 17px Unbounded,Inter,sans-serif;display:flex;align-items:center;justify-content:center;gap:10px;cursor:pointer;box-shadow:0 8px 20px rgba(242,85,29,.35)}
+.shake[disabled]{opacity:.45;box-shadow:none;cursor:default}
+.shake.go svg{animation:shake .7s ease-in-out}
+@keyframes shake{0%,100%{transform:rotate(0)}15%{transform:rotate(-25deg) translateY(-3px)}30%{transform:rotate(22deg)}45%{transform:rotate(-20deg) translateY(-3px)}60%{transform:rotate(16deg)}80%{transform:rotate(-8deg)}}
+.mk-count{text-align:center;color:var(--mut);font-size:14px;margin:10px 0 0}
+.mk-hint{font-size:14px;color:var(--mut);background:var(--card);border:1px dashed var(--line);border-radius:12px;padding:12px;margin-top:12px}
+.mk-res{margin-top:18px;background:var(--card);border:1px solid var(--line);border-radius:20px;padding:18px;animation:rise .35s ease-out;scroll-margin-top:16px}
+@keyframes rise{from{opacity:0;transform:translateY(12px)}}
+.mk-head{display:flex;gap:14px;align-items:center}
+.mk-head .gl{width:72px;height:86px}
+.mk-head h2{font-size:22px;margin-bottom:8px}
+.mk-res .body{padding:4px 0 0}
 .gl{flex:none;width:48px;height:58px;filter:drop-shadow(0 3px 3px rgba(0,0,0,.18))}
 .cd{flex:1}
 .cd b{display:block;font-weight:600}
@@ -93,8 +122,8 @@ details.rc[open] summary{background:color-mix(in srgb,var(--acc) 8%,transparent)
 .body{padding:4px 16px 18px 66px}
 .body h4{margin:12px 0 6px;font-size:13px;color:var(--mut);font-weight:600}
 .ing{list-style:none;margin:0;padding:0}
-.ing li{display:flex;gap:10px;padding:5px 0;border-bottom:1px dotted var(--line)}
-.ing .amt{flex:none;width:86px;font-weight:600;white-space:nowrap}
+.ing li{display:grid;grid-template-columns:minmax(0,7.5em) minmax(0,1fr);gap:12px;padding:6px 0;border-bottom:1px dotted var(--line);line-height:1.35}
+.ing .amt{font-weight:600;overflow-wrap:anywhere}
 .ing .miss{color:var(--acc)}
 .ing .opt{color:var(--mut)}
 .steps{margin:0;padding-left:20px}.steps li{margin:6px 0}
@@ -102,10 +131,10 @@ details.rc[open] summary{background:color-mix(in srgb,var(--acc) 8%,transparent)
 .cd .tline{font-size:12px;color:var(--mut);margin-top:2px;font-style:italic}
 .tip{margin-top:10px;font-size:14px;color:var(--mut)}
 .empty{padding:30px;text-align:center;color:var(--mut)}
-@media(max-width:520px){.body{padding-left:16px}.card{display:grid;grid-template-columns:48px minmax(0,1fr) 40px;grid-template-areas:"g c h" "g p h";column-gap:12px;row-gap:6px}.card .gl{grid-area:g}.card .cd{grid-area:c}.card .pill{grid-area:p;justify-self:start;max-width:100%}.card .fav{grid-area:h;margin:0}}
+@media(max-width:520px){.body{padding-left:16px}.card{display:grid;grid-template-columns:48px minmax(0,1fr) auto;grid-template-areas:"g c h" "g p h";column-gap:12px;row-gap:6px}.card .gl{grid-area:g}.card .cd{grid-area:c}.card .pill{grid-area:p;justify-self:start;max-width:100%}.card .fav{grid-area:h;margin:0}}
 
 nav{position:fixed;left:50%;bottom:calc(14px + env(safe-area-inset-bottom));transform:translateX(-50%);width:min(480px,calc(100% - 20px));background:var(--nav);border-radius:24px;display:flex;padding:8px 6px;z-index:10;box-shadow:0 10px 30px rgba(0,0,0,.25)}
-nav a{flex:1;white-space:nowrap;display:flex;flex-direction:column;align-items:center;gap:3px;color:#8f8c86;text-decoration:none;font-size:13px;font-weight:600;padding:6px 0 8px;position:relative;border-radius:16px}
+nav a{flex:1;white-space:nowrap;display:flex;flex-direction:column;align-items:center;gap:3px;color:#8f8c86;text-decoration:none;font-size:12px;font-weight:600;padding:6px 0 8px;position:relative;border-radius:16px}
 nav a svg{width:24px;height:24px}
 nav a[aria-current=page]{color:#fff}
 nav a[aria-current=page]::after{content:"";position:absolute;bottom:1px;width:5px;height:5px;border-radius:50%;background:var(--acc)}
@@ -152,6 +181,7 @@ dialog input{width:100%;height:46px;border:1px solid var(--line);background:var(
 <nav aria-label="Sections">
   <a href="#ingredients" data-v="ingredients"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M10 3v4l-3 4v9a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-9l-3-4V3"/><path d="M7 14h10"/></svg>Ingredients</a>
   <a href="#drinks" data-v="drinks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16l-8 9z"/><path d="M12 13v7M8 20h8"/></svg>Drinks</a>
+  <a href="#maker" data-v="maker"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 8h8l-1 12a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1z"/><path d="M8.5 8l.5-3h6l.5 3M10.5 2.5h3"/></svg>Maker</a>
   <a href="#recipes" data-v="recipes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 12h7M9 16h7"/></svg>How to make</a>
 </nav>
 
@@ -184,6 +214,13 @@ dialog input{width:100%;height:46px;border:1px solid var(--line);background:var(
     <button class="btn" id="sSwitch">Switch person</button>
     <button class="btn" id="sClose">Close</button>
   </div>
+</dialog>
+
+<dialog id="rateDlg" aria-labelledby="rTitle">
+  <h2 id="rTitle"></h2>
+  <p>How would you rate it? 5 stars makes it one of your favourites.</p>
+  <div id="rStars"></div>
+  <div class="btns"><button class="btn" id="rClose">Close</button></div>
 </dialog>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
